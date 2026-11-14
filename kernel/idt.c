@@ -1,0 +1,174 @@
+#include "idt.h"
+#include "io.h"
+#include "serial.h"
+
+#define PIC1_COMMAND 0x20
+#define PIC1_DATA    0x21
+#define PIC2_COMMAND 0xA0
+#define PIC2_DATA    0xA1
+
+#define ICW1_INIT    0x10
+#define ICW1_ICW4    0x01
+#define ICW4_8086    0x01
+
+#define IDT_FLAG_PRESENT  0x80
+#define IDT_FLAG_DPL0     0x00
+#define IDT_FLAG_INTERRUPT 0x0E
+
+static struct idt_entry idt[IDT_ENTRIES];
+static struct idt_ptr idt_pointer;
+static volatile uint64_t ticks = 0;
+
+extern void (*isr_stub_table[])(void);
+
+/* Assembly helper: load IDTR. */
+extern void idt_load(const struct idt_ptr *ptr);
+
+static const char *exception_names[32] = {
+    "Divide error",
+    "Debug",
+    "Non-maskable interrupt",
+    "Breakpoint",
+    "Overflow",
+    "Bound range exceeded",
+    "Invalid opcode",
+    "Device not available",
+    "Double fault",
+    "Coprocessor segment overrun",
+    "Invalid TSS",
+    "Segment not present",
+    "Stack-segment fault",
+    "General protection fault",
+    "Page fault",
+    "Reserved",
+    "x87 floating-point exception",
+    "Alignment check",
+    "Machine check",
+    "SIMD floating-point exception",
+    "Virtualization exception",
+    "Control protection exception",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Hypervisor injection exception",
+    "VMM communication exception",
+    "Security exception",
+    "Reserved",
+};
+
+static void idt_set_gate(uint8_t vector, uint64_t handler) {
+    idt[vector].offset_low = (uint16_t)(handler & 0xFFFF);
+    idt[vector].selector = 0x08;
+    idt[vector].ist = 0;
+    idt[vector].flags =
+        IDT_FLAG_PRESENT | IDT_FLAG_DPL0 | IDT_FLAG_INTERRUPT;
+    idt[vector].offset_middle = (uint16_t)((handler >> 16) & 0xFFFF);
+    idt[vector].offset_high = (uint32_t)((handler >> 32) & 0xFFFFFFFF);
+    idt[vector].zero = 0;
+}
+
+static void pic_remap(void) {
+    uint8_t master_mask = inb(PIC1_DATA);
+    uint8_t slave_mask = inb(PIC2_DATA);
+
+    outb(PIC1_COMMAND, ICW1_INIT | ICW1_ICW4);
+    io_wait();
+    outb(PIC2_COMMAND, ICW1_INIT | ICW1_ICW4);
+    io_wait();
+
+    outb(PIC1_DATA, 0x20); /* master vectors start at 32 */
+    io_wait();
+    outb(PIC2_DATA, 0x28); /* slave vectors start at 40 */
+    io_wait();
+
+    outb(PIC1_DATA, 0x04); /* slave on IRQ2 */
+    io_wait();
+    outb(PIC2_DATA, 0x02); /* cascade identity */
+    io_wait();
+
+    outb(PIC1_DATA, ICW4_8086);
+    io_wait();
+    outb(PIC2_DATA, ICW4_8086);
+    io_wait();
+
+    (void)master_mask;
+    (void)slave_mask;
+
+    /* Unmask only the timer (IRQ0) and keyboard (IRQ1). */
+    outb(PIC1_DATA, 0xFC);
+    outb(PIC2_DATA, 0xFF);
+}
+
+void idt_init(void) {
+    idt_pointer.limit = (uint16_t)(sizeof(idt) - 1);
+    idt_pointer.base = (uint64_t)&idt;
+
+    for (uint32_t i = 0; i < IDT_ENTRIES; i++) {
+        idt[i].offset_low = 0;
+        idt[i].selector = 0;
+        idt[i].ist = 0;
+        idt[i].flags = 0;
+        idt[i].offset_middle = 0;
+        idt[i].offset_high = 0;
+        idt[i].zero = 0;
+    }
+
+    for (uint32_t i = 0; i < 32 + IRQ_COUNT; i++) {
+        idt_set_gate((uint8_t)i, (uint64_t)isr_stub_table[i]);
+    }
+
+    pic_remap();
+    idt_load(&idt_pointer);
+
+    __asm__ volatile("sti");
+}
+
+uint64_t timer_ticks(void) {
+    return ticks;
+}
+
+static void exception_halt(struct interrupt_frame *frame) {
+    const char *name = "Unknown exception";
+    if (frame->vector < 32) {
+        name = exception_names[frame->vector];
+    }
+
+    __asm__ volatile("cli");
+    serial_write("\n*** CPU EXCEPTION: ");
+    serial_write(name);
+    serial_write(" (vector ");
+    serial_write_hex(frame->vector);
+    serial_write(") ***\nRIP: ");
+    serial_write_hex(frame->rip);
+    serial_write("\nError code: ");
+    serial_write_hex(frame->error);
+    serial_write("\nKernel halted.\n");
+
+    for (;;) {
+        __asm__ volatile("hlt");
+    }
+}
+
+void isr_dispatch(struct interrupt_frame *frame) {
+    uint64_t vector = frame->vector;
+
+    if (vector < 32) {
+        exception_halt(frame);
+    }
+
+    if (vector >= 32 && vector < 32 + IRQ_COUNT) {
+        if (vector == 32) {
+            ticks++;
+        } else if (vector == 33) {
+            (void)inb(0x60); /* drain keyboard controller */
+        }
+
+        if (vector >= 40) {
+            outb(PIC2_COMMAND, 0x20);
+        }
+        outb(PIC1_COMMAND, 0x20);
+    }
+}
