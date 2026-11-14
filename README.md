@@ -1,8 +1,8 @@
-# CORTEX OS
+# CORTEX_OS 
 
 ### A small x86-64 higher-half kernel, built from scratch.
 
-**CORTEX OS** is an educational operating-system kernel written in C and
+**CORTEX_OS** is an educational operating-system kernel written in C and
 x86-64 assembly. It boots through [Limine](https://limine-bootloader.org/),
 runs in the higher half of virtual memory, brings up the core x86-64
 descriptor tables and interrupt hardware, prints diagnostics over a serial
@@ -19,7 +19,7 @@ subsystems.
 
 ------------------------------------------------------------------------
 
-## ✦ Features
+## Features
 
 - **x86-64 higher-half kernel** linked at `0xffffffff80000000`
 - **Limine boot protocol** with explicit base-revision, framebuffer, memory
@@ -44,7 +44,7 @@ subsystems.
 
 ------------------------------------------------------------------------
 
-## ✦ At a glance
+## At a glance
 
 | Item | Details |
 | --- | --- |
@@ -110,7 +110,7 @@ sudo dnf install gcc make xorriso qemu-system-x86 edk2-ovmf gdb
 
 ------------------------------------------------------------------------
 
-## ✦ Quick start
+## Quick start
 
 Clone the repository and build the image:
 
@@ -161,7 +161,7 @@ Stop QEMU with `Ctrl+C`.
 
 ------------------------------------------------------------------------
 
-## ✦ What you should see
+## What you should see
 
 On a successful boot, the serial console ends with something like:
 
@@ -330,4 +330,4 @@ The vendored Limine code and binaries retain their own upstream license; see
 
 ------------------------------------------------------------------------
 
-**CORTEX OS** — small kernel, low-level details, no magic.
+**CORTEX_OS** — small kernel, pure terminal, no magic.
