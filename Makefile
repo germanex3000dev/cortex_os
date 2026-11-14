@@ -15,6 +15,9 @@ CFLAGS  := -std=gnu11 -O2 -g \
 
 LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
+OBJS    := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
+           $(BUILD)/idt.o $(BUILD)/interrupts.o
+
 .PHONY: all clean run run-uefi
 
 all: $(ISO)
@@ -22,9 +25,14 @@ all: $(ISO)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(KERNEL): kernel/main.c kernel/limine.h kernel/font8x8.h linker.ld | $(BUILD)
-	$(CC) $(CFLAGS) -c kernel/main.c -o $(BUILD)/main.o
-	$(LD) $(LDFLAGS) -o $@ $(BUILD)/main.o
+$(KERNEL): $(OBJS) linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+
+$(BUILD)/%.o: kernel/%.c $(wildcard kernel/*.h) | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: kernel/%.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(ISO): $(KERNEL) limine.conf | $(BUILD)
 	rm -rf $(ISO_DIR)

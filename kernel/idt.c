@@ -59,8 +59,7 @@ static const char *exception_names[32] = {
     "Reserved",
 };
 
-static void idt_set_gate(uint8_t vector, uint64_t handler) {
-    idt[vector].offset_low = (uint16_t)(handler & 0xFFFF);
+static void idt_set_gate(uint8_t vector, uint64_t handler) {    idt[vector].offset_low = (uint16_t)(handler & 0xFFFF);
     idt[vector].selector = 0x08;
     idt[vector].ist = 0;
     idt[vector].flags =
@@ -70,8 +69,7 @@ static void idt_set_gate(uint8_t vector, uint64_t handler) {
     idt[vector].zero = 0;
 }
 
-static void pic_remap(void) {
-    uint8_t master_mask = inb(PIC1_DATA);
+static void pic_remap(void) {    uint8_t master_mask = inb(PIC1_DATA);
     uint8_t slave_mask = inb(PIC2_DATA);
 
     outb(PIC1_COMMAND, ICW1_INIT | ICW1_ICW4);
@@ -102,6 +100,28 @@ static void pic_remap(void) {
     outb(PIC2_DATA, 0xFF);
 }
 
+static uint64_t rdmsr(uint32_t msr) {
+    uint32_t low;
+    uint32_t high;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+static void wrmsr(uint32_t msr, uint64_t value) {
+    __asm__ volatile("wrmsr"
+                     :
+                     : "c"(msr), "a"((uint32_t)value),
+                       "d"((uint32_t)(value >> 32)));
+}
+
+/* Limine enables the local APIC, which leaves legacy PIC interrupts (ExtINT
+ * via LVT0) masked. We do not use the APIC yet, so disable it and let the
+ * 8259 PIC drive the CPU's INTR line directly. */
+static void lapic_disable(void) {
+    uint64_t apic_base = rdmsr(0x1B); /* IA32_APIC_BASE */
+    wrmsr(0x1B, apic_base & ~(1ULL << 11));
+}
+
 void idt_init(void) {
     idt_pointer.limit = (uint16_t)(sizeof(idt) - 1);
     idt_pointer.base = (uint64_t)&idt;
@@ -122,6 +142,7 @@ void idt_init(void) {
 
     pic_remap();
     idt_load(&idt_pointer);
+    lapic_disable();
 
     __asm__ volatile("sti");
 }
