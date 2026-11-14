@@ -3,6 +3,7 @@
 #include "idt.h"
 #include "io.h"
 #include "limine.h"
+#include "pmm.h"
 #include "serial.h"
 
 #include <stdbool.h>
@@ -203,6 +204,11 @@ void kmain(void) {
 
   // dump memory map to console
   dump_memmap();
+
+  // pmm init
+  if (memmap_request.response != NULL && hhdm_request.response != NULL) {
+    pmm_init(memmap_request.response, hhdm_request.response->offset);
+  }
 
   /* Make sure PIT channel 0 is running at the classic ~18.2 Hz. */
   outb(0x43, 0x36);
