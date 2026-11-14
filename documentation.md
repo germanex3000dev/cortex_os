@@ -61,8 +61,9 @@ properties:
 
 The kernel does not currently run user programs. It boots, initializes core
 subsystems, shows the boot screen for about two seconds, switches to the
-console, reports what it found, and then sits in a `hlt` loop while timer
-interrupts fire.
+console, reports what it found, and then waits in a `hlt` loop. Timer
+interrupts continue to fire, and IRQ1 feeds keyboard scancodes into a queue
+that drives the interactive console.
 
 ### 1.2 Current status
 
@@ -75,13 +76,14 @@ Implemented:
 - IDT with exception and IRQ stubs
 - 8259 PIC remapping
 - PIT timer interrupt
-- Keyboard IRQ acknowledgement
+- PS/2 keyboard scancode decoding and IRQ-fed input queue
 - Exception panic reporting
 - Limine memory-map parsing
 - Bitmap PMM initialization, frame allocation, freeing, and accounting
 - Framebuffer rendering with 16/24/32-bpp support
 - Boot screen with a two-second delay
 - Full-screen framebuffer text console with wrapping and scrolling
+- Interactive console input with line editing and basic commands
 - BIOS and UEFI ISO generation
 - QEMU run targets
 
@@ -94,7 +96,7 @@ Not implemented:
 - Filesystem and disk drivers
 - ACPI, APIC, SMP, and multicore support
 - Networking
-- Keyboard input queue or interactive shell
+- Arrow-key line editing and command history
 - Automated tests
 
 ### 1.3 Design constraints
@@ -196,7 +198,7 @@ cortex_os/
 ├── documentation.md         # this document
 ├── LICENSE                  # MIT license
 ├── kernel/
-│   ├── main.c               # kmain, Limine requests, framebuffer renderer
+│   ├── main.c               # kmain, Limine requests, framebuffer, console
 │   ├── serial.c             # COM1 driver
 │   ├── serial.h
 │   ├── io.h                 # inline port I/O helpers
@@ -204,6 +206,8 @@ cortex_os/
 │   ├── gdt.h
 │   ├── idt.c                # IDT, PIC, PIT tick counter, exception handling
 │   ├── idt.h
+│   ├── keyboard.c           # PS/2 scancode decoding and input queue
+│   ├── keyboard.h
 │   ├── interrupts.S         # descriptor loaders and interrupt entry stubs
 │   ├── pmm.c                # bitmap physical memory manager
 │   ├── pmm.h
@@ -276,7 +280,8 @@ The `OBJS` list is explicit:
 
 ```make
 OBJS := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
-        $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o
+        $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o \
+        $(BUILD)/keyboard.o
 ```
 
 Adding a new `.c` or `.S` file requires adding its object to this list unless
@@ -418,25 +423,28 @@ the structures during boot.
 2. Print the entry message.
 3. Verify the Limine base revision.
 4. Load the GDT.
-5. Initialize the IDT, remap the PIC, disable the local APIC, and enable
+5. Initialize the keyboard input queue.
+6. Initialize the IDT, remap the PIC, disable the local APIC, and enable
    interrupts.
-6. Dump the Limine memory map over serial.
-7. Initialize the PMM if both the memory map and HHDM responses exist.
-8. Exercise the PMM with a few allocations, a free, and a reuse allocation.
-9. Program PIT channel 0 for ~18.2 Hz.
-10. Validate the framebuffer response.
-11. Draw the boot screen.
-12. Wait for 36 PIT ticks (just under two seconds), with a bounded busy-wait
+7. Dump the Limine memory map over serial.
+8. Initialize the PMM if both the memory map and HHDM responses exist.
+9. Exercise the PMM with a few allocations, a free, and a reuse allocation.
+10. Program PIT channel 0 for ~18.2 Hz.
+11. Validate the framebuffer response.
+12. Draw the boot screen.
+13. Wait for 36 PIT ticks (just under two seconds), with a bounded busy-wait
     fallback if timer interrupts are broken.
-13. Clear the screen and initialize the full-screen text console.
-14. Print boot status to the console.
-15. Halt forever in a `hlt` loop.
+14. Clear the screen and initialize the full-screen text console.
+15. Print boot status and the command prompt.
+16. Drain queued keyboard characters and handle commands in a `hlt` loop.
 
 The order matters:
 
 - Serial comes first so every later stage can report progress.
 - The GDT is loaded before the IDT because IDT gates use the kernel code
   selector `0x08`.
+- The keyboard queue is initialized before interrupts are enabled, so an
+  early IRQ1 cannot write into an uninitialized queue.
 - The IDT and PIC are initialized before enabling interrupts.
 - The memory map is dumped before PMM initialization so the raw regions are
   visible even if PMM setup fails.
@@ -720,15 +728,28 @@ PIC → IDT → stub → C handler path.
 
 ### 8.6 Keyboard IRQ
 
-IRQ1 is unmasked, but there is no keyboard driver yet. The handler drains the
-keyboard controller by reading port `0x60`:
+IRQ1 is unmasked. The handler reads the scancode from port `0x60` and passes
+it to the keyboard driver:
 
 ```c
-(void)inb(0x60);
+} else if (vector == 33) {
+    keyboard_handle_scancode(inb(0x60));
+}
 ```
 
-This prevents the controller from repeatedly asserting the IRQ. Scancodes are
-discarded rather than queued or translated.
+`kernel/keyboard.c` decodes PS/2 scancode set 1. It:
+
+- separates make codes from break codes using bit 7;
+- tracks the left and right shift keys and toggles caps lock;
+- translates letters, digits, punctuation, space, backspace, tab, and enter;
+- ignores extended `0xE0` keys such as arrows, function keys, and keypad
+  enter.
+
+Decoded characters go into a 128-byte ring buffer. IRQ1 only enqueues a
+character; it never touches the framebuffer. The main loop later drains the
+queue with `keyboard_getchar()` and performs all drawing in normal context.
+If the queue fills, additional keys are dropped rather than overwriting unread
+input.
 
 ### 8.7 Exceptions
 
@@ -907,7 +928,7 @@ after the usable-region pass.
 bitmap_set(0);
 ```
 
-This prevents a future allocator from returning physical address `0`, which is
+This prevents the allocator from returning physical address `0`, which is
 useful for catching null-pointer mistakes and avoiding low-memory firmware
 structures.
 
@@ -964,7 +985,7 @@ For QEMU with 256 MiB of RAM and the Limine memory map used during development:
 | Bitmap physical address | `0x100000` |
 | Bitmap virtual address | `0xFFFF800000100000` |
 | Bitmap pages | 2 |
-| Free frames after init | `0x0FE90` = 65,168 |
+| Free frames after init | `0x0FE8B` = 65,163 |
 
 The example free count varies with the Limine version and QEMU memory size
 because the memory map itself changes.
@@ -980,7 +1001,7 @@ A bitmap is simple, compact, and predictable:
   kernel.
 - The structure lives in physical memory, so it survives without a heap.
 
-A future allocator can maintain a "next free" hint to avoid rescanning from
+The allocator could maintain a "next free" hint to avoid rescanning from
 frame zero on every allocation.
 
 ### 9.8 Allocator API
@@ -1001,7 +1022,7 @@ uint64_t pmm_free_count(void);
 4. Decrements `free_frames`.
 5. Returns the physical address (`frame * 4096`).
 
-The scan is linear. A future implementation should keep a "next free" hint so
+The scan is linear. The implementation could keep a "next free" hint so
 repeated allocations do not restart at frame 0.
 
 `pmm_free_frame(phys)`:
@@ -1044,8 +1065,8 @@ d = 0x0000000000061000
 ```
 
 `d` reuses `b`'s frame because it is the lowest free frame after the free. The
-first three frames remain allocated, so the initial free count drops by three
-by the end of the test.
+first three frames remain allocated, so the free count drops from `0xFE8B` to
+`0xFE88` — a net loss of three frames.
 
 ---
 
@@ -1194,6 +1215,8 @@ The console API is:
 | `console_putc(c)` | Handle `\n`, `\r`, `\t`, wrapping, and scrolling |
 | `console_write(s)` | Write a NUL-terminated string |
 | `console_write_hex(value)` | Write a `0x`-prefixed 64-bit hex value |
+| `console_clear()` | Clear the console rectangle and reset the cursor |
+| `console_backspace()` | Erase the previous cell, including across wrapped rows |
 
 `console_putc()` advances the column after each printable character. When the
 column reaches `con_cols`, it wraps to column 0 and advances the row. When the
@@ -1205,8 +1228,38 @@ supported pixel formats without duplicating format-specific copy code. It is
 not optimized for high frame rates; the console is a boot log, not a terminal
 emulator.
 
-The console is output-only. Keyboard scancodes are still discarded by the IRQ1
-handler, so there is no command prompt or interactive shell yet.
+### 10.7 Keyboard input and command line
+
+Keyboard input is consumed by the main loop:
+
+```c
+for (;;) {
+    char c;
+    while (keyboard_getchar(&c)) {
+        console_input_char(c);
+    }
+    __asm__ volatile("hlt");
+}
+```
+
+`console_input_char()` maintains a 128-byte line buffer. Printable characters
+are appended and echoed, backspace removes the last character, and enter
+submits the line. `console_prompt()` resets the buffer and writes `> `.
+
+`console_execute()` recognises these commands (case-insensitive):
+
+| Command | Action |
+| --- | --- |
+| `HELP` | List available commands |
+| `CLEAR` | Clear the console and reset the cursor |
+| `MEM` | Print the current PMM free-frame count |
+| `TICKS` | Print the PIT tick counter |
+| `ECHO <text>` | Print the rest of the line |
+| `HALT` | Disable interrupts and halt the CPU |
+
+Unknown commands print an error and a reminder to run `HELP`. Line editing is
+append-and-backspace only; arrow keys are ignored, so the cursor cannot move
+inside an existing line.
 
 Kernel diagnostics are still mirrored to serial. The framebuffer console is an
 additional presentation path, not a replacement for the serial log.
@@ -1224,6 +1277,7 @@ Limine
         ├── LIMINE_BASE_REVISION_SUPPORTED
         ├── gdt_init
         │     └── gdt_load (assembly)
+        ├── keyboard_init
         ├── idt_init
         │     ├── idt_set_gate × 48
         │     ├── pic_remap
@@ -1240,7 +1294,8 @@ Limine
         ├── wait 36 timer ticks (~2 s)
         ├── console_init
         ├── console_write / console_write_hex
-        └── hlt loop
+        ├── console_prompt
+        └── loop: keyboard_getchar → console_input_char → hlt
 ```
 
 ### 11.2 Interrupt-time call flow
@@ -1253,7 +1308,7 @@ CPU / PIC
                     ├── exception_halt for vectors 0–31
                     └── IRQ handling for vectors 32–47
                           ├── ticks++ for IRQ0
-                          ├── read port 0x60 for IRQ1
+                          ├── keyboard_handle_scancode(inb(0x60)) for IRQ1
                           └── EOI to PIC
 ```
 
@@ -1542,7 +1597,9 @@ The codebase intentionally avoids:
 
 ### Devices and I/O
 
-- No keyboard scancode decoding or input queue.
+- Keyboard support is limited to PS/2 scancode set 1.
+- Extended scancodes such as arrows, function keys, and keypad enter are
+  ignored, so the console has no cursor movement inside a line.
 - No disk, filesystem, or block layer.
 - No ACPI or device discovery.
 - No APIC/IOAPIC or SMP support.
@@ -1551,9 +1608,10 @@ The codebase intentionally avoids:
 
 ### Presentation
 
-- The framebuffer console is output-only.
 - The console has no cursor animation, colours beyond the configured
   foreground/background pair, or text attributes.
+- The command line is single-line and append/backspace only; there is no
+  command history or in-line cursor movement.
 - Only the first framebuffer is used.
 - The renderer supports 16/24/32 bpp but not palette or indexed modes.
 - The boot screen is fixed and has no animation.
@@ -1576,10 +1634,11 @@ Near-term:
 - [x] Add `pmm_alloc_frame()` and `pmm_free_frame()`.
 - [x] Add a framebuffer text console with wrapping and scrolling.
 - [x] Add a boot screen that transitions to the console.
+- [x] Decode keyboard scancodes and build an input queue.
+- [x] Add a simple shell over the framebuffer console.
 - [ ] Expose PMM statistics and bitmap state through a small API.
 - [ ] Add bounds assertions to bitmap helpers.
-- [ ] Decode keyboard scancodes and build an input queue.
-- [ ] Add a simple shell over serial or framebuffer.
+- [ ] Add arrow-key line editing and command history.
 - [ ] Add panic and assertion helpers.
 - [ ] Add a boot-time self-test for the PMM.
 
@@ -1660,7 +1719,7 @@ at `limine/LICENSE`.
 | 30 | Security exception | `exception_halt` |
 | 31 | Reserved | `exception_halt` |
 | 32 | IRQ0 | PIT tick |
-| 33 | IRQ1 | Keyboard drain |
+| 33 | IRQ1 | Keyboard scancode decoding |
 | 34–39 | IRQ2–IRQ7 | Acknowledged, no device handler |
 | 40–47 | IRQ8–IRQ15 | Acknowledged, no device handler |
 
@@ -1677,6 +1736,7 @@ frame counts vary with the Limine version, firmware, and QEMU memory size.
 ```text
 CORTEX_OS: kernel entered via Limine
 CORTEX_OS: GDT loaded
+CORTEX_OS: keyboard input ready
 CORTEX_OS: IDT loaded (IRQ0 timer, IRQ1 keyboard)
 HHDM offset: 0xFFFF800000000000
 0x0000000000001000 len 0x000000000005F000 BOOTLOADER_RECLAIMABLE
@@ -1685,10 +1745,10 @@ HHDM offset: 0xFFFF800000000000
 0x00000000000F0000 len 0x0000000000005000 RESERVED
 0x00000000000F5000 len 0x0000000000001000 UNKNOWN
 0x00000000000F6000 len 0x000000000000A000 RESERVED
-0x0000000000100000 len 0x000000000FE3A000 USABLE
-0x000000000FF3A000 len 0x0000000000002000 BOOTLOADER_RECLAIMABLE
-0x000000000FF3C000 len 0x0000000000006000 EXECUTABLE_AND_MODULES
-0x000000000FF42000 len 0x0000000000011000 BOOTLOADER_RECLAIMABLE
+0x0000000000100000 len 0x000000000FE32000 USABLE
+0x000000000FF32000 len 0x0000000000002000 BOOTLOADER_RECLAIMABLE
+0x000000000FF34000 len 0x0000000000008000 EXECUTABLE_AND_MODULES
+0x000000000FF3C000 len 0x0000000000017000 BOOTLOADER_RECLAIMABLE
 0x000000000FF53000 len 0x000000000001C000 USABLE
 0x000000000FF6F000 len 0x0000000000070000 BOOTLOADER_RECLAIMABLE
 0x000000000FFDF000 len 0x0000000000001000 RESERVED
@@ -1704,12 +1764,12 @@ PMM frames: 0x000000000000FF6F
 PMM bitmap bytes: 0x0000000000001FEE
 PMM bitmap phys: 0x0000000000100000
 PMM bitmap virt: 0xFFFF800000100000
-PMM free frames: 0x000000000000FE90
+PMM free frames: 0x000000000000FE8B
 PMM test a: 0x0000000000060000
 PMM test b: 0x0000000000061000
 PMM text c: 0x0000000000062000
 PMM test d: 0x0000000000061000
-PMM free now: 0x000000000000FE8D
+PMM free now: 0x000000000000FE88
 CORTEX_OS: boot screen ready
 CORTEX_OS: timer IRQ active
 CORTEX_OS: framebuffer console ready

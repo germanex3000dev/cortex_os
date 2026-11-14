@@ -15,9 +15,9 @@ subsystems.
 
 > **Status:** early development. The kernel currently boots, handles
 > exceptions and hardware IRQs, initializes a physical frame bitmap, shows a
-> two-second boot screen, and transitions to a framebuffer text console.
-> There is no scheduler, filesystem, userspace, or general-purpose allocator
-> yet.
+> two-second boot screen, and transitions to an interactive framebuffer text
+> console. There is no scheduler, filesystem, userspace, or general-purpose
+> allocator yet.
 
 ------------------------------------------------------------------------
 
@@ -40,6 +40,10 @@ subsystems.
 - **Boot splash screen** that displays for about two seconds
 - **Full-screen framebuffer text console** with automatic wrapping and
   scrolling
+- **PS/2 keyboard input** with scancode decoding, shift/caps-lock handling,
+  backspace line editing, and an IRQ-fed input queue
+- **Interactive console commands** for `help`, `clear`, `mem`, `ticks`,
+  `echo`, and `halt`
 - **Framebuffer renderer** with 16/24/32-bpp support and an 8x8 bitmap font
 - **Exception panic reporting** over serial, including vector, RIP, and error
   code
@@ -60,6 +64,7 @@ subsystems.
 | Memory model | Limine HHDM + bitmap physical frame allocator |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
+| Keyboard | PS/2 scancode set 1 via IRQ1, 128-byte input queue |
 | Boot screen | ~2 seconds, then full-screen framebuffer console |
 | Framebuffer | Limine framebuffer, 16/24/32 bpp |
 | License | MIT |
@@ -182,16 +187,31 @@ BOOT COMPLETE
 GDT ........... OK
 IDT ........... OK
 SERIAL ........ COM1 38400 8N1
+KEYBOARD ...... IRQ1
 TIMER ......... ACTIVE
 
 PMM ALLOC A ... 0x0000000000060000
 PMM ALLOC B ... 0x0000000000061000
 PMM ALLOC C ... 0x0000000000062000
 PMM REUSE D ... 0x0000000000061000
-PMM FREE ...... 0x000000000000FE8D
+PMM FREE ...... 0x000000000000FE88
 
-SYSTEM HALTED
+SYSTEM READY
+TYPE HELP FOR COMMANDS.
+
+> help
+COMMANDS
+  HELP   THIS LIST
+  CLEAR  CLEAR THE SCREEN
+  MEM    SHOW FREE PMM FRAMES
+  TICKS  SHOW PIT TICKS
+  ECHO   PRINT TEXT
+  HALT   STOP THE PROCESSOR
 ```
+
+Type in the console with the keyboard. `Backspace` edits the current line,
+`Enter` runs the command, and the prompt returns after each command. Command
+names are case-insensitive.
 
 The serial console reports the same boot progress and ends with:
 
@@ -221,6 +241,7 @@ kmain()
     │
     ├── serial_init()             COM1 diagnostics
     ├── gdt_init()                kernel/user descriptors
+    ├── keyboard_init()           IRQ1 scancode queue
     ├── idt_init()                exceptions, PIC remap, IRQs
     ├── dump_memmap()              Limine memory map over serial
     ├── pmm_init()                 frame bitmap
@@ -228,7 +249,8 @@ kmain()
     ├── framebuffer boot screen
     ├── wait ~2 seconds (36 PIT ticks)
     ├── clear screen and initialize console
-    └── print boot status, then hlt forever
+    ├── print boot status and prompt
+    └── loop: drain keyboard queue, then hlt
 ```
 
 The kernel is linked as a higher-half ELF. Limine enters `kmain`, and all
@@ -249,11 +271,12 @@ cortex_os/
 ├── documentation.md         # detailed technical documentation
 ├── LICENSE                  # MIT license
 ├── kernel/
-│   ├── main.c               # kmain, Limine requests, framebuffer and console
+│   ├── main.c               # kmain, Limine requests, framebuffer, console
 │   ├── serial.c/.h          # COM1 serial driver
 │   ├── io.h                 # port I/O helpers
 │   ├── gdt.c/.h             # Global Descriptor Table
 │   ├── idt.c/.h             # IDT, exceptions, PIC, timer tick counter
+│   ├── keyboard.c/.h        # PS/2 scancode decoding and input queue
 │   ├── interrupts.S         # GDT/IDT loaders and interrupt stubs
 │   ├── pmm.c/.h             # bitmap physical memory manager
 │   ├── limine.h             # vendored Limine protocol header
@@ -324,8 +347,10 @@ missing:
 - No filesystem or block-device driver
 - No ACPI, APIC, SMP, or multicore support
 - No networking
-- No keyboard input handling beyond draining the controller
-- The framebuffer console is display-only; there is no interactive shell
+- Keyboard support is limited to PS/2 scancode set 1; arrow keys and other
+  extended keys are ignored, so there is no cursor movement within a line
+- The console command line is minimal: no history, editing buffer, pipes, or
+  external programs
 - No automated test suite
 
 ------------------------------------------------------------------------
@@ -341,7 +366,7 @@ missing:
 - [x] Memory-map parsing and bitmap PMM initialization
 - [x] Physical frame allocation and freeing
 - [x] Framebuffer text console with wrapping and scrolling
-- [ ] Interactive keyboard input and shell
+- [x] Interactive keyboard input and basic console commands
 - [ ] Kernel heap
 - [ ] Virtual memory manager and page tables
 - [ ] Timer and scheduler

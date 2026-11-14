@@ -16,7 +16,8 @@ CFLAGS  := -std=gnu11 -O2 -g \
 LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
 OBJS    := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
-           $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o
+           $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o \
+           $(BUILD)/keyboard.o
 
 .PHONY: all clean run run-uefi
 
