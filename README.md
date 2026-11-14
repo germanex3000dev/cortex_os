@@ -1,4 +1,4 @@
-# CORTEX_OS 
+# CORTEX_OS
 
 ### A small x86-64 higher-half kernel, built from scratch.
 
@@ -6,20 +6,22 @@
 x86-64 assembly. It boots through [Limine](https://limine-bootloader.org/),
 runs in the higher half of virtual memory, brings up the core x86-64
 descriptor tables and interrupt hardware, prints diagnostics over a serial
-port, and draws a deliberately brutalist splash screen on the framebuffer.
+port, and draws a deliberately brutalist boot screen on the framebuffer before
+switching to a full-screen text console.
 
 It is not a usable general-purpose OS yet. It is a compact, readable base for
 learning how a 64-bit kernel gets from the bootloader to its first running
 subsystems.
 
 > **Status:** early development. The kernel currently boots, handles
-> exceptions and hardware IRQs, and initializes a physical frame bitmap.
+> exceptions and hardware IRQs, initializes a physical frame bitmap, shows a
+> two-second boot screen, and transitions to a framebuffer text console.
 > There is no scheduler, filesystem, userspace, or general-purpose allocator
 > yet.
 
 ------------------------------------------------------------------------
 
-## Features
+## ✦ Features
 
 - **x86-64 higher-half kernel** linked at `0xffffffff80000000`
 - **Limine boot protocol** with explicit base-revision, framebuffer, memory
@@ -33,10 +35,12 @@ subsystems.
   exceptions and 16 legacy IRQs
 - **8259 PIC remapping**, with IRQ0 (PIT timer) and IRQ1 (keyboard) unmasked
 - **PIT timer** configured to the classic ~18.2 Hz rate
-- **Bitmap physical memory manager** that marks usable RAM free, reserves the
-  kernel's own bitmap, and tracks free 4 KiB frames
-- **Framebuffer renderer** with 16/24/32-bpp support, an 8x8 bitmap font,
-  chunky corner brackets, a barcode motif, and CRT scanlines
+- **Bitmap physical memory manager** with frame allocation, freeing, and
+  free-frame accounting
+- **Boot splash screen** that displays for about two seconds
+- **Full-screen framebuffer text console** with automatic wrapping and
+  scrolling
+- **Framebuffer renderer** with 16/24/32-bpp support and an 8x8 bitmap font
 - **Exception panic reporting** over serial, including vector, RIP, and error
   code
 - **No external runtime dependencies** — the kernel is freestanding and links
@@ -44,7 +48,7 @@ subsystems.
 
 ------------------------------------------------------------------------
 
-## At a glance
+## ✦ At a glance
 
 | Item | Details |
 | --- | --- |
@@ -56,6 +60,7 @@ subsystems.
 | Memory model | Limine HHDM + bitmap physical frame allocator |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
+| Boot screen | ~2 seconds, then full-screen framebuffer console |
 | Framebuffer | Limine framebuffer, 16/24/32 bpp |
 | License | MIT |
 
@@ -63,7 +68,7 @@ subsystems.
 
 ## ✦ Requirements
 
-CORTEX OS is built on Linux for x86-64. The host compiler and linker are used
+CORTEX_OS is built on Linux for x86-64. The host compiler and linker are used
 directly; no cross-compiler is required.
 
 Required:
@@ -110,7 +115,7 @@ sudo dnf install gcc make xorriso qemu-system-x86 edk2-ovmf gdb
 
 ------------------------------------------------------------------------
 
-## Quick start
+## ✦ Quick start
 
 Clone the repository and build the image:
 
@@ -161,31 +166,45 @@ Stop QEMU with `Ctrl+C`.
 
 ------------------------------------------------------------------------
 
-## What you should see
+## ✦ What you should see
 
-On a successful boot, the serial console ends with something like:
+The first screen is a red-on-black CORTEX_OS boot graphic: a chunky wordmark,
+a barcode strip, corner brackets, and CRT scanlines.
+
+After roughly two seconds, the screen clears and becomes the system console:
 
 ```text
-CORTEX OS: kernel entered via Limine
-CORTEX OS: GDT loaded
-CORTEX OS: IDT loaded (IRQ0 timer, IRQ1 keyboard)
-HHDM offset: 0xFFFF800000000000
-0x0000000000001000 len 0x000000000005F000 BOOTLOADER_RECLAIMABLE
-0x0000000000060000 len 0x000000000003F000 USABLE
-...
-PMM top adress: 0x000000000FF6F000
-PMM frames: 0x000000000000FF6F
-PMM bitmap bytes: 0x0000000000001FEE
-PMM bitmap phys: 0x0000000000100000
-PMM bitmap virt: 0xFFFF800000100000
-PMM free frames: 0x000000000000FE93
-CORTEX OS: framebuffer console ready
-CORTEX OS: timer IRQ active
+CORTEX_OS // SYSTEM CONSOLE
+============================
+
+BOOT COMPLETE
+
+GDT ........... OK
+IDT ........... OK
+SERIAL ........ COM1 38400 8N1
+TIMER ......... ACTIVE
+
+PMM ALLOC A ... 0x0000000000060000
+PMM ALLOC B ... 0x0000000000061000
+PMM ALLOC C ... 0x0000000000062000
+PMM REUSE D ... 0x0000000000061000
+PMM FREE ...... 0x000000000000FE8D
+
+SYSTEM HALTED
 ```
 
-The exact addresses, memory sizes, and frame counts depend on the QEMU memory
-size and the Limine version. If the timer line says
-`warning: no timer IRQ observed`, the interrupt path is not working.
+The serial console reports the same boot progress and ends with:
+
+```text
+CORTEX_OS: boot screen ready
+CORTEX_OS: timer IRQ active
+CORTEX_OS: framebuffer console ready
+```
+
+Exact addresses, memory sizes, and frame counts depend on the QEMU memory size
+and the Limine version. If the timer line says
+`warning: no timer IRQ observed`, the interrupt path is not working and the
+boot screen falls back to a bounded busy-wait before showing the console.
 
 ------------------------------------------------------------------------
 
@@ -204,10 +223,12 @@ kmain()
     ├── gdt_init()                kernel/user descriptors
     ├── idt_init()                exceptions, PIC remap, IRQs
     ├── dump_memmap()              Limine memory map over serial
-    ├── pmm_init()                 frame bitmap and free-frame accounting
+    ├── pmm_init()                 frame bitmap
     ├── PIT channel 0 setup
-    ├── framebuffer splash
-    └── wait for timer IRQ, then hlt forever
+    ├── framebuffer boot screen
+    ├── wait ~2 seconds (36 PIT ticks)
+    ├── clear screen and initialize console
+    └── print boot status, then hlt forever
 ```
 
 The kernel is linked as a higher-half ELF. Limine enters `kmain`, and all
@@ -228,7 +249,7 @@ cortex_os/
 ├── documentation.md         # detailed technical documentation
 ├── LICENSE                  # MIT license
 ├── kernel/
-│   ├── main.c               # kmain, Limine requests, framebuffer renderer
+│   ├── main.c               # kmain, Limine requests, framebuffer and console
 │   ├── serial.c/.h          # COM1 serial driver
 │   ├── io.h                 # port I/O helpers
 │   ├── gdt.c/.h             # Global Descriptor Table
@@ -263,11 +284,21 @@ The physical memory manager (PMM) uses one bit per 4 KiB frame:
 5. Clear the bits for frames inside Limine's `USABLE` regions.
 6. Re-reserve the frames occupied by the bitmap itself.
 7. Reserve physical frame 0.
-8. Count and report the remaining free frames.
+8. Count the remaining free frames.
 
-At the moment the PMM only initializes and reports state. Allocating and
-freeing frames is the next planned step. See
-[documentation.md](documentation.md#9-physical-memory-manager) for the full
+The PMM now exposes:
+
+```c
+uint64_t pmm_alloc_frame(void);
+void pmm_free_frame(uint64_t phys);
+uint64_t pmm_free_count(void);
+```
+
+Allocation scans for the first free frame, marks it used, and returns its
+physical address. Freeing validates alignment and bounds, rejects double
+frees, then clears the bitmap bit.
+
+See [documentation.md](documentation.md#9-physical-memory-manager) for the full
 algorithm and bitmap layout.
 
 ------------------------------------------------------------------------
@@ -276,7 +307,7 @@ algorithm and bitmap layout.
 
 For the complete technical reference — boot handoff, linker layout, GDT/IDT
 details, interrupt stack frames, PIC/PIT programming, PMM internals,
-framebuffer drawing, build flags, debugging, and known limitations — see
+framebuffer console, build flags, debugging, and known limitations — see
 **[documentation.md](documentation.md)**.
 
 ------------------------------------------------------------------------
@@ -288,14 +319,13 @@ missing:
 
 - No page-table management beyond what Limine sets up
 - No kernel heap or `malloc`
-- No public `pmm_alloc_frame()` / `pmm_free_frame()` API yet
 - No user mode, syscalls, or process isolation
 - No scheduler or multitasking
 - No filesystem or block-device driver
 - No ACPI, APIC, SMP, or multicore support
 - No networking
 - No keyboard input handling beyond draining the controller
-- The framebuffer is a splash renderer, not a scrolling text console
+- The framebuffer console is display-only; there is no interactive shell
 - No automated test suite
 
 ------------------------------------------------------------------------
@@ -307,12 +337,13 @@ missing:
 - [x] GDT and IDT setup
 - [x] Exception and IRQ handling
 - [x] Serial console
-- [x] Framebuffer splash screen
+- [x] Framebuffer boot screen
 - [x] Memory-map parsing and bitmap PMM initialization
-- [ ] Physical frame allocation and freeing
+- [x] Physical frame allocation and freeing
+- [x] Framebuffer text console with wrapping and scrolling
+- [ ] Interactive keyboard input and shell
 - [ ] Kernel heap
 - [ ] Virtual memory manager and page tables
-- [ ] Keyboard driver and shell
 - [ ] Timer and scheduler
 - [ ] User mode and syscalls
 - [ ] Filesystem and disk drivers
@@ -322,7 +353,7 @@ missing:
 
 ##  License
 
-CORTEX OS is released under the **MIT License**. See [LICENSE](LICENSE) for the
+CORTEX_OS is released under the **MIT License**. See [LICENSE](LICENSE) for the
 full text.
 
 The vendored Limine code and binaries retain their own upstream license; see
@@ -330,4 +361,4 @@ The vendored Limine code and binaries retain their own upstream license; see
 
 ------------------------------------------------------------------------
 
-**CORTEX_OS** — small kernel, pure terminal, no magic.
+**CORTEX_OS** — small kernel, low-level details, no magic.

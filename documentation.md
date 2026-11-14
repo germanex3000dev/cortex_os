@@ -1,15 +1,16 @@
-# CORTEX OS — Technical Documentation
+# CORTEX_OS — Technical Documentation
 
-This document describes the design and implementation of CORTEX OS as it
+This document describes the design and implementation of CORTEX_OS as it
 currently exists. It is intended for someone reading the source for the first
 time, modifying the kernel, or using it as a starting point for their own
 x86-64 kernel.
 
-CORTEX OS is a small, freestanding x86-64 kernel. It boots through Limine,
+CORTEX_OS is a small, freestanding x86-64 kernel. It boots through Limine,
 runs in the higher half of virtual memory, installs its own descriptor tables,
 handles CPU exceptions and legacy PIC interrupts, reports diagnostics over a
-serial port, initializes a bitmap physical memory manager, and renders a
-static splash screen on the framebuffer.
+serial port, initializes a bitmap physical memory manager, shows a boot screen
+on the framebuffer, and then switches to a full-screen framebuffer text
+console.
 
 The project is deliberately small. Most files are a few dozen lines, and there
 are no hidden frameworks or runtime libraries.
@@ -27,7 +28,7 @@ are no hidden frameworks or runtime libraries.
 7. [Global Descriptor Table](#7-global-descriptor-table)
 8. [Interrupts and exceptions](#8-interrupts-and-exceptions)
 9. [Physical memory manager](#9-physical-memory-manager)
-10. [Framebuffer and splash renderer](#10-framebuffer-and-splash-renderer)
+10. [Framebuffer, boot screen, and console](#10-framebuffer-boot-screen-and-console)
 11. [Runtime call flow](#11-runtime-call-flow)
 12. [Debugging](#12-debugging)
 13. [Troubleshooting](#13-troubleshooting)
@@ -43,9 +44,9 @@ are no hidden frameworks or runtime libraries.
 
 ## 1. Overview
 
-### 1.1 What CORTEX OS is
+### 1.1 What CORTEX_OS is
 
-CORTEX OS is an educational operating-system kernel with the following
+CORTEX_OS is an educational operating-system kernel with the following
 properties:
 
 - **Architecture:** x86-64, long mode.
@@ -56,10 +57,11 @@ properties:
 - **Runtime dependencies:** none; no libc, no external allocator, no runtime
   library.
 - **Primary diagnostics:** COM1 serial output.
-- **Visual output:** a static framebuffer splash screen.
+- **Visual output:** a boot screen followed by a framebuffer text console.
 
 The kernel does not currently run user programs. It boots, initializes core
-subsystems, reports what it found, and then sits in a `hlt` loop while timer
+subsystems, shows the boot screen for about two seconds, switches to the
+console, reports what it found, and then sits in a `hlt` loop while timer
 interrupts fire.
 
 ### 1.2 Current status
@@ -76,14 +78,15 @@ Implemented:
 - Keyboard IRQ acknowledgement
 - Exception panic reporting
 - Limine memory-map parsing
-- Bitmap PMM initialization and free-frame accounting
-- Framebuffer splash rendering with 16/24/32-bpp support
+- Bitmap PMM initialization, frame allocation, freeing, and accounting
+- Framebuffer rendering with 16/24/32-bpp support
+- Boot screen with a two-second delay
+- Full-screen framebuffer text console with wrapping and scrolling
 - BIOS and UEFI ISO generation
 - QEMU run targets
 
 Not implemented:
 
-- Frame allocation/free API
 - Kernel heap
 - Virtual memory manager and custom page tables
 - User mode and syscalls
@@ -91,8 +94,7 @@ Not implemented:
 - Filesystem and disk drivers
 - ACPI, APIC, SMP, and multicore support
 - Networking
-- Keyboard input queue or shell
-- Scrolling framebuffer text console
+- Keyboard input queue or interactive shell
 - Automated tests
 
 ### 1.3 Design constraints
@@ -420,11 +422,15 @@ the structures during boot.
    interrupts.
 6. Dump the Limine memory map over serial.
 7. Initialize the PMM if both the memory map and HHDM responses exist.
-8. Program PIT channel 0 for ~18.2 Hz.
-9. Validate the framebuffer response.
-10. Draw the splash screen.
-11. Wait for a timer tick to confirm the interrupt path works.
-12. Halt forever in a `hlt` loop.
+8. Exercise the PMM with a few allocations, a free, and a reuse allocation.
+9. Program PIT channel 0 for ~18.2 Hz.
+10. Validate the framebuffer response.
+11. Draw the boot screen.
+12. Wait for 36 PIT ticks (just under two seconds), with a bounded busy-wait
+    fallback if timer interrupts are broken.
+13. Clear the screen and initialize the full-screen text console.
+14. Print boot status to the console.
+15. Halt forever in a `hlt` loop.
 
 The order matters:
 
@@ -701,14 +707,15 @@ A divisor of `0` means `65536`, producing:
 The IRQ0 handler increments a `volatile uint64_t ticks` counter. The kernel
 exposes it through `timer_ticks()`.
 
-At the end of boot, `kmain` spins until the tick count changes. If it changes,
-it prints:
+After drawing the boot screen, `kmain` waits for 36 timer ticks, which is just
+under two seconds at 18.2 Hz. If the tick count changes, it prints:
 
 ```text
-CORTEX OS: timer IRQ active
+CORTEX_OS: timer IRQ active
 ```
 
-Otherwise it prints a warning. This is a simple sanity check for the entire
+Otherwise it prints a warning and continues after a bounded busy-wait. This is
+both the boot-screen delay and a sanity check for the entire
 PIC → IDT → stub → C handler path.
 
 ### 8.6 Keyboard IRQ
@@ -957,7 +964,7 @@ For QEMU with 256 MiB of RAM and the Limine memory map used during development:
 | Bitmap physical address | `0x100000` |
 | Bitmap virtual address | `0xFFFF800000100000` |
 | Bitmap pages | 2 |
-| Free frames after init | `0x0FE93` = 65,171 |
+| Free frames after init | `0x0FE90` = 65,168 |
 
 The example free count varies with the Limine version and QEMU memory size
 because the memory map itself changes.
@@ -976,29 +983,73 @@ A bitmap is simple, compact, and predictable:
 A future allocator can maintain a "next free" hint to avoid rescanning from
 frame zero on every allocation.
 
-### 9.8 Missing allocator API
+### 9.8 Allocator API
 
-There is currently no public function like:
+The PMM exposes three functions:
 
 ```c
 uint64_t pmm_alloc_frame(void);
-void pmm_free_frame(uint64_t frame);
+void pmm_free_frame(uint64_t phys);
+uint64_t pmm_free_count(void);
 ```
 
-Adding one will require:
+`pmm_alloc_frame()`:
 
-1. A scan for a zero bit using `bitmap_test()`.
-2. `bitmap_set()` on the chosen frame.
-3. Conversion from frame index to physical address.
-4. A corresponding free path using `bitmap_clear()`.
-5. Policy for running out of memory, locking, and zeroing frames.
+1. Returns `0` immediately if `free_frames` is zero.
+2. Scans from frame 0 for the first frame whose bit is clear.
+3. Marks the frame used with `bitmap_set()`.
+4. Decrements `free_frames`.
+5. Returns the physical address (`frame * 4096`).
 
-The PMM also needs to expose the frame count, top address, and bitmap location
-if other subsystems are going to use it.
+The scan is linear. A future implementation should keep a "next free" hint so
+repeated allocations do not restart at frame 0.
+
+`pmm_free_frame(phys)`:
+
+1. Divides by `FRAME_SIZE` and validates that the address is page-aligned and
+   within `frame_count`.
+2. Rejects the free if `bitmap_test()` says the frame is already free, printing
+   `PMM: double free!`.
+3. Clears the bit with `bitmap_clear()`.
+4. Increments `free_frames`.
+
+`pmm_free_count()` returns the cached number of free frames.
+
+The allocator is not thread-safe and does not zero frames. There is no
+out-of-memory policy beyond returning `0`. These are acceptable limitations
+while the kernel is single-core and has no scheduler.
+
+### 9.9 Boot-time PMM exercise
+
+`kmain` currently allocates three frames, frees the second, then allocates a
+fourth frame to demonstrate reuse:
+
+```c
+uint64_t a = pmm_alloc_frame();
+uint64_t b = pmm_alloc_frame();
+uint64_t c = pmm_alloc_frame();
+
+pmm_free_frame(b);
+
+uint64_t d = pmm_alloc_frame();
+```
+
+With the example memory map, the addresses are:
+
+```text
+a = 0x0000000000060000
+b = 0x0000000000061000
+c = 0x0000000000062000
+d = 0x0000000000061000
+```
+
+`d` reuses `b`'s frame because it is the lowest free frame after the free. The
+first three frames remain allocated, so the initial free count drops by three
+by the end of the test.
 
 ---
 
-## 10. Framebuffer and splash renderer
+## 10. Framebuffer, boot screen, and console
 
 ### 10.1 Framebuffer request
 
@@ -1007,7 +1058,7 @@ if other subsystems are going to use it.
 ```c
 if (framebuffer_request.response == NULL ||
     framebuffer_request.response->framebuffer_count < 1) {
-    serial_write("CORTEX OS: no framebuffer available\n");
+    serial_write("CORTEX_OS: no framebuffer available\n");
     for (;;) {
         __asm__ volatile("hlt");
     }
@@ -1055,9 +1106,10 @@ partially off-screen without corrupting memory.
 | Function | Purpose |
 | --- | --- |
 | `fb_putpixel(x, y, color)` | Write one pixel |
+| `fb_getpixel(x, y)` | Read one pixel as `0xRRGGBB` |
 | `fb_fill(color)` | Fill the entire screen |
 | `fb_fill_rect(x, y, w, h, color)` | Fill a rectangle |
-| `fb_glyph(c, x, y, scale, color, index)` | Draw one 8x8 glyph |
+| `fb_glyph(c, x, y, scale, color, index)` | Draw one glitchy 8x8 glyph |
 | `fb_title(s, x, y, scale, color)` | Draw a string as scaled glyphs |
 
 The glyph renderer indexes `font8x8_basic[uc][row]` and tests one bit per
@@ -1073,7 +1125,7 @@ look.
 The splash consists of:
 
 1. A black screen fill.
-2. A red `CORTEX OS` wordmark centered near the middle.
+2. A red `CORTEX_OS` wordmark centered near the middle.
 3. A heavy horizontal rule above the wordmark.
 4. A segmented barcode beneath the wordmark.
 5. Chunky corner brackets around the screen.
@@ -1091,18 +1143,73 @@ if (scale < 3) {
 The renderer is deliberately brutalist: oversized type, thick rules, hard
 corners, and no anti-aliasing.
 
-### 10.5 Not a text console
+### 10.5 Boot-screen transition
 
-The framebuffer code is a static splash renderer. There is no framebuffer text
-console, no scrolling, no cursor, and no font abstraction for arbitrary UI. All
-kernel diagnostics currently go to serial.
+The boot screen is drawn first, then `kmain` waits for 36 PIT ticks (just under
+two seconds at 18.2 Hz). After the wait, the kernel fills the screen black and
+initializes the console over the whole usable area:
 
-A future text console would need:
+```c
+uint64_t con_margin = 2 * scale;
 
-- a character grid or cursor position,
-- a scrolling policy,
-- handling for different framebuffer formats,
-- synchronization with interrupts or a render lock.
+console_init(con_margin, con_margin,
+             fb->width - 2 * con_margin,
+             fb->height - 2 * con_margin,
+             red, black);
+```
+
+The transition is a hard cut: there is no fade or animation. If timer
+interrupts fail, a bounded busy-wait prevents the boot screen from staying on
+screen forever.
+
+### 10.6 Framebuffer text console
+
+The console is a character grid backed by the framebuffer:
+
+- `CON_SCALE` is 2, so each glyph pixel becomes a 2x2 block.
+- `CON_CELL_W` is 18 pixels: a 16-pixel glyph plus 2 pixels of tracking.
+- `CON_CELL_H` is 20 pixels: a 16-pixel glyph plus 4 pixels of leading.
+- The console clips its area to the framebuffer dimensions.
+- The foreground is red and the background is black.
+
+State is kept in file-scope variables:
+
+```c
+static uint64_t con_x0;
+static uint64_t con_y0;
+static uint64_t con_cols;
+static uint64_t con_rows;
+static uint64_t con_col;
+static uint64_t con_row;
+static uint32_t con_fg;
+static uint32_t con_bg;
+```
+
+The console API is:
+
+| Function | Purpose |
+| --- | --- |
+| `console_init(x, y, w, h, fg, bg)` | Define the console rectangle and clear it |
+| `fb_char(c, px, py, fg, bg)` | Draw one clipped cell with background |
+| `console_putc(c)` | Handle `\n`, `\r`, `\t`, wrapping, and scrolling |
+| `console_write(s)` | Write a NUL-terminated string |
+| `console_write_hex(value)` | Write a `0x`-prefixed 64-bit hex value |
+
+`console_putc()` advances the column after each printable character. When the
+column reaches `con_cols`, it wraps to column 0 and advances the row. When the
+row reaches `con_rows`, `console_scroll()` copies every cell up by one line,
+clears the last line, and keeps the cursor on the final row.
+
+Scrolling uses `fb_getpixel()` and `fb_putpixel()`, so it works for all three
+supported pixel formats without duplicating format-specific copy code. It is
+not optimized for high frame rates; the console is a boot log, not a terminal
+emulator.
+
+The console is output-only. Keyboard scancodes are still discarded by the IRQ1
+handler, so there is no command prompt or interactive shell yet.
+
+Kernel diagnostics are still mirrored to serial. The framebuffer console is an
+additional presentation path, not a replacement for the serial log.
 
 ---
 
@@ -1127,8 +1234,12 @@ Limine
         ├── pmm_init
         │     ├── bitmap_set / bitmap_clear
         │     └── bitmap_test
+        ├── pmm_alloc_frame / pmm_free_frame
         ├── PIT programming
-        ├── framebuffer splash
+        ├── framebuffer boot screen
+        ├── wait 36 timer ticks (~2 s)
+        ├── console_init
+        ├── console_write / console_write_hex
         └── hlt loop
 ```
 
@@ -1414,11 +1525,10 @@ The codebase intentionally avoids:
 
 - No page-table construction or virtual memory manager.
 - No kernel heap.
-- No frame allocation/free API.
 - No memory protection or guard pages.
 - The PMM assumes a single CPU and does not lock the bitmap.
-- The PMM does not zero frames before handing them out (because it does not
-  hand them out yet).
+- The PMM does not zero frames before handing them out.
+- The PMM does not expose total frame count or other statistics.
 - The bitmap placement assumes the chosen usable region is suitable without
   explicit alignment padding checks.
 
@@ -1441,10 +1551,14 @@ The codebase intentionally avoids:
 
 ### Presentation
 
-- The framebuffer is a one-shot splash, not a console.
+- The framebuffer console is output-only.
+- The console has no cursor animation, colours beyond the configured
+  foreground/background pair, or text attributes.
 - Only the first framebuffer is used.
 - The renderer supports 16/24/32 bpp but not palette or indexed modes.
-- The splash is fixed and has no animation.
+- The boot screen is fixed and has no animation.
+- Console scrolling redraws pixels one at a time and is not optimised for
+  high-frequency output.
 
 ### Testing
 
@@ -1459,10 +1573,11 @@ The codebase intentionally avoids:
 
 Near-term:
 
-- [ ] Add `pmm_alloc_frame()` and `pmm_free_frame()`.
+- [x] Add `pmm_alloc_frame()` and `pmm_free_frame()`.
+- [x] Add a framebuffer text console with wrapping and scrolling.
+- [x] Add a boot screen that transitions to the console.
 - [ ] Expose PMM statistics and bitmap state through a small API.
 - [ ] Add bounds assertions to bitmap helpers.
-- [ ] Add a framebuffer text console and scrolling.
 - [ ] Decode keyboard scancodes and build an input queue.
 - [ ] Add a simple shell over serial or framebuffer.
 - [ ] Add panic and assertion helpers.
@@ -1490,7 +1605,7 @@ Long-term:
 
 ## 17. License
 
-CORTEX OS is released under the MIT License. See [LICENSE](LICENSE).
+CORTEX_OS is released under the MIT License. See [LICENSE](LICENSE).
 
 ```text
 SPDX-License-Identifier: MIT
@@ -1560,9 +1675,9 @@ The following is a representative QEMU boot log. Addresses, region sizes, and
 frame counts vary with the Limine version, firmware, and QEMU memory size.
 
 ```text
-CORTEX OS: kernel entered via Limine
-CORTEX OS: GDT loaded
-CORTEX OS: IDT loaded (IRQ0 timer, IRQ1 keyboard)
+CORTEX_OS: kernel entered via Limine
+CORTEX_OS: GDT loaded
+CORTEX_OS: IDT loaded (IRQ0 timer, IRQ1 keyboard)
 HHDM offset: 0xFFFF800000000000
 0x0000000000001000 len 0x000000000005F000 BOOTLOADER_RECLAIMABLE
 0x0000000000060000 len 0x000000000003F000 USABLE
@@ -1589,10 +1704,16 @@ PMM frames: 0x000000000000FF6F
 PMM bitmap bytes: 0x0000000000001FEE
 PMM bitmap phys: 0x0000000000100000
 PMM bitmap virt: 0xFFFF800000100000
-PMM free frames: 0x000000000000FE93
-CORTEX OS: framebuffer console ready
-CORTEX OS: timer IRQ active
+PMM free frames: 0x000000000000FE90
+PMM test a: 0x0000000000060000
+PMM test b: 0x0000000000061000
+PMM text c: 0x0000000000062000
+PMM test d: 0x0000000000061000
+PMM free now: 0x000000000000FE8D
+CORTEX_OS: boot screen ready
+CORTEX_OS: timer IRQ active
+CORTEX_OS: framebuffer console ready
 ```
 
-The last two lines confirm that the framebuffer path completed and that a
-hardware timer interrupt reached `isr_dispatch()`.
+The last three lines confirm that the boot screen was drawn, a hardware timer
+interrupt reached `isr_dispatch()`, and the framebuffer console became ready.
