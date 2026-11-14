@@ -1,5 +1,6 @@
 #include "idt.h"
 #include "io.h"
+#include "keyboard.h"
 #include "serial.h"
 
 #define PIC1_COMMAND 0x20
@@ -184,7 +185,7 @@ void isr_dispatch(struct interrupt_frame *frame) {
         if (vector == 32) {
             ticks++;
         } else if (vector == 33) {
-            (void)inb(0x60); /* drain keyboard controller */
+            keyboard_handle_scancode(inb(0x60));
         }
 
         if (vector >= 40) {

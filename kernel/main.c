@@ -2,6 +2,7 @@
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
+#include "keyboard.h"
 #include "limine.h"
 #include "pmm.h"
 #include "serial.h"
@@ -300,6 +301,157 @@ static void console_write_hex(uint64_t value) {
   }
 }
 
+static void console_clear(void) {
+  if (con_cols == 0 || con_rows == 0) {
+    return;
+  }
+
+  fb_fill_rect(con_x0, con_y0, con_cols * CON_CELL_W, con_rows * CON_CELL_H,
+               con_bg);
+  con_col = 0;
+  con_row = 0;
+}
+
+static void console_backspace(void) {
+  if (con_cols == 0 || con_rows == 0) {
+    return;
+  }
+
+  if (con_col == 0) {
+    if (con_row == 0) {
+      return;
+    }
+    con_row--;
+    con_col = con_cols - 1;
+  } else {
+    con_col--;
+  }
+
+  fb_char(' ', con_x0 + con_col * CON_CELL_W,
+          con_y0 + con_row * CON_CELL_H, con_fg, con_bg);
+}
+
+#define CON_INPUT_MAX 128
+
+static char input_line[CON_INPUT_MAX];
+static uint64_t input_len;
+
+static char ascii_lower(char c) {
+  if (c >= 'A' && c <= 'Z') {
+    return (char)(c - 'A' + 'a');
+  }
+  return c;
+}
+
+static bool line_equals(const char *word) {
+  uint64_t i = 0;
+
+  while (input_line[i] != '\0' && word[i] != '\0') {
+    if (ascii_lower(input_line[i]) != word[i]) {
+      return false;
+    }
+    i++;
+  }
+
+  return input_line[i] == '\0' && word[i] == '\0';
+}
+
+static bool line_starts_with(const char *prefix) {
+  uint64_t i = 0;
+
+  while (prefix[i] != '\0') {
+    if (input_line[i] == '\0' ||
+        ascii_lower(input_line[i]) != prefix[i]) {
+      return false;
+    }
+    i++;
+  }
+
+  return true;
+}
+
+static void console_halt(void) {
+  console_write("SYSTEM HALTED.\n");
+  for (;;) {
+    __asm__ volatile("cli; hlt");
+  }
+}
+
+static void console_execute(void) {
+  input_line[input_len] = '\0';
+
+  if (input_len == 0) {
+    return;
+  }
+
+  if (line_equals("help")) {
+    console_write("COMMANDS\n");
+    console_write("  HELP   THIS LIST\n");
+    console_write("  CLEAR  CLEAR THE SCREEN\n");
+    console_write("  MEM    SHOW FREE PMM FRAMES\n");
+    console_write("  TICKS  SHOW PIT TICKS\n");
+    console_write("  ECHO   PRINT TEXT\n");
+    console_write("  HALT   STOP THE PROCESSOR\n");
+  } else if (line_equals("clear")) {
+    console_clear();
+  } else if (line_equals("mem")) {
+    console_write("PMM FREE FRAMES: ");
+    console_write_hex(pmm_free_count());
+    console_write("\n");
+  } else if (line_equals("ticks")) {
+    console_write("PIT TICKS: ");
+    console_write_hex(timer_ticks());
+    console_write("\n");
+  } else if (line_starts_with("echo ")) {
+    console_write(input_line + 5);
+    console_write("\n");
+  } else if (line_equals("halt")) {
+    console_halt();
+  } else {
+    console_write("UNKNOWN COMMAND: ");
+    console_write(input_line);
+    console_write("\nTYPE HELP FOR A LIST.\n");
+  }
+}
+
+static void console_prompt(void) {
+  input_len = 0;
+  input_line[0] = '\0';
+  console_write("> ");
+}
+
+static void console_input_char(char c) {
+  if (c == '\n') {
+    console_putc('\n');
+    console_execute();
+    console_prompt();
+    return;
+  }
+
+  if (c == '\b' || c == 127) {
+    if (input_len > 0) {
+      input_len--;
+      input_line[input_len] = '\0';
+      console_backspace();
+    }
+    return;
+  }
+
+  if (c == '\t') {
+    c = ' ';
+  }
+
+  if (c < 32 || c > 126) {
+    return;
+  }
+
+  if (input_len + 1 < CON_INPUT_MAX) {
+    input_line[input_len++] = c;
+    input_line[input_len] = '\0';
+    console_putc(c);
+  }
+}
+
 /* ---- Kernel entry ------------------------------------------------------- */
 static const char *memmap_type_name(uint64_t type) {
   switch (type) {
@@ -359,6 +511,9 @@ void kmain(void) {
 
   gdt_init();
   serial_write("CORTEX_OS: GDT loaded\n");
+
+  keyboard_init();
+  serial_write("CORTEX_OS: keyboard input ready\n");
 
   idt_init();
   serial_write("CORTEX_OS: IDT loaded (IRQ0 timer, IRQ1 keyboard)\n");
@@ -515,6 +670,7 @@ void kmain(void) {
   console_write("GDT ........... OK\n");
   console_write("IDT ........... OK\n");
   console_write("SERIAL ........ COM1 38400 8N1\n");
+  console_write("KEYBOARD ...... IRQ1\n");
   console_write("TIMER ......... ");
   console_write(timer_ok ? "ACTIVE\n" : "TIMEOUT\n");
   console_write("\nPMM ALLOC A ... ");
@@ -527,11 +683,17 @@ void kmain(void) {
   console_write_hex(d);
   console_write("\nPMM FREE ...... ");
   console_write_hex(pmm_free_count());
-  console_write("\n\nSYSTEM HALTED\n");
+  console_write("\n\nSYSTEM READY\n");
+  console_write("TYPE HELP FOR COMMANDS.\n\n");
+  console_prompt();
 
   serial_write("CORTEX_OS: framebuffer console ready\n");
 
   for (;;) {
+    char c;
+    while (keyboard_getchar(&c)) {
+      console_input_char(c);
+    }
     __asm__ volatile("hlt");
   }
 }
