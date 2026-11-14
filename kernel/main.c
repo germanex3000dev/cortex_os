@@ -39,7 +39,7 @@ __attribute__((
 
 __attribute__((
     used,
-    section(".limine_requests"))) static volatile struct limine_memmap_request
+    section(".limine_requests"))) static volatile struct limine_hhdm_request
     hhdm_request = {
         .id = LIMINE_HHDM_REQUEST_ID,
         .revision = 0,
@@ -157,7 +157,7 @@ static const char *memmap_type_name(uint64_t type) {
     return "EXECUTABLE_AND_MODULES";
   case LIMINE_MEMMAP_FRAMEBUFFER:
     return "FRAMEBUFFER";
-  defualt:
+  default:
     return "UNKNOWN";
   }
 }
