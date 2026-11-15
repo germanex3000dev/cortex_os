@@ -102,6 +102,45 @@ int vmm_map(uint64_t virt, uint64_t phys, uint64_t flags) {
   return VMM_ERR_INVALID;
 }
 
+int vmm_unmap(uint64_t virt) {
+  static const uint32_t shifts[4] = {39, 30, 21, 12};
+
+  if (hhdm == 0) {
+    return VMM_ERR_NO_HHDM;
+  }
+
+  if ((virt & (PAGE_SIZE - 1)) != 0) {
+    return VMM_ERR_INVALID;
+  }
+
+  uint64_t table_phys = read_cr3() & PTE_ADDR_MASK;
+
+  for (uint32_t level = 0; level < 4; level++) {
+    uint64_t *table = (uint64_t *)(hhdm + table_phys);
+    uint64_t index = (virt >> shifts[level]) & 0x1FF;
+    uint64_t entry = table[index];
+
+    if ((entry & PTE_PRESENT) == 0) {
+      return VMM_ERR_NOT_MAPPED;
+    }
+
+    if (level < 3 && (entry & PTE_HUGE) != 0) {
+      /* The address is covered by a 2 MiB or 1 GiB page, not a 4 KiB entry. */
+      return VMM_ERR_HUGE;
+    }
+
+    if (level == 3) {
+      table[index] = 0;
+      invlpg(virt);
+      return VMM_OK;
+    }
+
+    table_phys = entry & PTE_ADDR_MASK;
+  }
+
+  return VMM_ERR_INVALID;
+}
+
 void vmm_dump(uint64_t virt) {
   static const uint32_t shifts[4] = {39, 30, 21, 12};
   static const char *names[4] = {"PML4", "PDPT", "PD", "PT"};

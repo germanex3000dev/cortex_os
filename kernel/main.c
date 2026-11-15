@@ -551,9 +551,37 @@ void kmain(void) {
   serial_write("\n");
 
   vmm_init(hhdm_request.response->offset);
+
+  uint64_t before = pmm_free_count();
+  uint64_t frame = pmm_alloc_frame();
+  uint64_t v = 0xFFFF900000000000ULL;
+
+  if (vmm_map(v, frame, PTE_WRITABLE) != 0) {
+    serial_write("map failed\n");
+  } else {
+    *(volatile uint64_t *)v = 0xCAFEBABE;
+    serial_write("via virt: ");
+    serial_write_hex(*(volatile uint64_t *)v);
+    serial_write("\nvia HHDM: ");
+    serial_write_hex(
+        *(volatile uint64_t *)(frame + hhdm_request.response->offset));
+    serial_write("\n");
+    vmm_dump(v);
+
+    if (vmm_unmap(v) != VMM_OK) {
+      serial_write("unmap failed\n");
+    } else {
+      serial_write("unmapped\n");
+      vmm_dump(v);
+    }
+  }
+
+  serial_write("frames used: ");
+  serial_write_hex(before - pmm_free_count());
+  serial_write("\n");
+
   vmm_dump((uint64_t)&kmain);
   vmm_dump(hhdm_request.response->offset + 0x10000);
-  vmm_dump(0xFFFF900000000000ULL);
 
   /* Make sure PIT channel 0 is running at the classic ~18.2 Hz. */
   outb(0x43, 0x36);
