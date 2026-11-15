@@ -6,6 +6,7 @@
 #include "limine.h"
 #include "pmm.h"
 #include "serial.h"
+#include "vmm.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -327,8 +328,8 @@ static void console_backspace(void) {
     con_col--;
   }
 
-  fb_char(' ', con_x0 + con_col * CON_CELL_W,
-          con_y0 + con_row * CON_CELL_H, con_fg, con_bg);
+  fb_char(' ', con_x0 + con_col * CON_CELL_W, con_y0 + con_row * CON_CELL_H,
+          con_fg, con_bg);
 }
 
 #define CON_INPUT_MAX 128
@@ -360,8 +361,7 @@ static bool line_starts_with(const char *prefix) {
   uint64_t i = 0;
 
   while (prefix[i] != '\0') {
-    if (input_line[i] == '\0' ||
-        ascii_lower(input_line[i]) != prefix[i]) {
+    if (input_line[i] == '\0' || ascii_lower(input_line[i]) != prefix[i]) {
       return false;
     }
     i++;
@@ -549,6 +549,11 @@ void kmain(void) {
   serial_write("PMM free now: ");
   serial_write_hex(pmm_free_count());
   serial_write("\n");
+
+  vmm_init(hhdm_request.response->offset);
+  vmm_dump((uint64_t)&kmain);
+  vmm_dump(hhdm_request.response->offset + 0x10000);
+  vmm_dump(0xFFFF900000000000ULL);
 
   /* Make sure PIT channel 0 is running at the classic ~18.2 Hz. */
   outb(0x43, 0x36);
