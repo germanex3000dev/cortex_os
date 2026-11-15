@@ -80,6 +80,8 @@ Implemented:
 - Exception panic reporting
 - Limine memory-map parsing
 - Bitmap PMM initialization, frame allocation, freeing, and accounting
+- Basic 4-level page-table mapping and unmapping with `vmm_map()` /
+  `vmm_unmap()`
 - Framebuffer rendering with 16/24/32-bpp support
 - Boot screen with a two-second delay
 - Full-screen framebuffer text console with wrapping and scrolling
@@ -90,7 +92,8 @@ Implemented:
 Not implemented:
 
 - Kernel heap
-- Virtual memory manager and custom page tables
+- Full virtual memory manager: empty-table reclamation, huge-page splitting,
+  and per-process address spaces
 - User mode and syscalls
 - Scheduler and multitasking
 - Filesystem and disk drivers
@@ -211,6 +214,8 @@ cortex_os/
 │   ├── interrupts.S         # descriptor loaders and interrupt entry stubs
 │   ├── pmm.c                # bitmap physical memory manager
 │   ├── pmm.h
+│   ├── vmm.c                # 4-level page-table walking and mapping
+│   ├── vmm.h
 │   ├── limine.h             # vendored Limine protocol definitions
 │   └── font8x8.h            # public-domain 8x8 bitmap font
 ├── limine/                  # vendored Limine source and binaries
@@ -281,7 +286,7 @@ The `OBJS` list is explicit:
 ```make
 OBJS := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
         $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o \
-        $(BUILD)/keyboard.o
+        $(BUILD)/keyboard.o $(BUILD)/vmm.o
 ```
 
 Adding a new `.c` or `.S` file requires adding its object to this list unless
@@ -429,14 +434,15 @@ the structures during boot.
 7. Dump the Limine memory map over serial.
 8. Initialize the PMM if both the memory map and HHDM responses exist.
 9. Exercise the PMM with a few allocations, a free, and a reuse allocation.
-10. Program PIT channel 0 for ~18.2 Hz.
-11. Validate the framebuffer response.
-12. Draw the boot screen.
-13. Wait for 36 PIT ticks (just under two seconds), with a bounded busy-wait
+10. Initialize the VMM with the HHDM offset and walk a few mappings.
+11. Program PIT channel 0 for ~18.2 Hz.
+12. Validate the framebuffer response.
+13. Draw the boot screen.
+14. Wait for 36 PIT ticks (just under two seconds), with a bounded busy-wait
     fallback if timer interrupts are broken.
-14. Clear the screen and initialize the full-screen text console.
-15. Print boot status and the command prompt.
-16. Drain queued keyboard characters and handle commands in a `hlt` loop.
+15. Clear the screen and initialize the full-screen text console.
+16. Print boot status and the command prompt.
+17. Drain queued keyboard characters and handle commands in a `hlt` loop.
 
 The order matters:
 
@@ -464,7 +470,10 @@ The kernel is linked at `0xffffffff80000000`, in the top canonical half of the
 - The HHDM gives the kernel a linear mapping of physical memory without
   identity-mapping low addresses into user space.
 
-No custom page tables are created yet. The kernel relies on the mappings Limine
+The kernel starts with the page tables Limine created. `vmm_map()` can add
+4 KiB mappings by allocating lower-level tables from the PMM and walking the
+existing PML4; `vmm_unmap()` removes them without allocating. It does not build
+a separate address space yet. The kernel relies on the mappings Limine
 establishes.
 
 ---
@@ -1068,6 +1077,80 @@ d = 0x0000000000061000
 first three frames remain allocated, so the free count drops from `0xFE8B` to
 `0xFE88` — a net loss of three frames.
 
+### 9.10 Page-table mapping
+
+`vmm_init(hhdm_offset)` stores the HHDM offset used to access physical page
+tables. Two operations modify the page tables that Limine created:
+
+```c
+int vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
+int vmm_unmap(uint64_t virt);
+```
+
+`vmm_map()` performs:
+
+1. Validate that `virt` and `phys` are 4 KiB aligned, that `phys` fits the
+   physical-address field, and that `PTE_HUGE` was not requested.
+2. Read the PML4 physical address from CR3.
+3. Walk PML4, PDPT, PD, and PT using bits 39–12 of `virt`.
+4. Allocate and zero a new table from the PMM whenever an intermediate entry
+   is not present.
+5. Propagate `PTE_PRESENT` and `PTE_WRITABLE` through intermediate entries;
+   propagate `PTE_USER` when a user mapping is requested.
+6. Install the final entry as `phys | flags | PTE_PRESENT` and execute
+   `invlpg` for the virtual address.
+
+`vmm_unmap()` performs the same walk but never allocates tables:
+
+1. Validate that `virt` is 4 KiB aligned.
+2. Walk PML4, PDPT, PD, and PT.
+3. Return `VMM_ERR_NOT_MAPPED` if any level is not present.
+4. Return `VMM_ERR_HUGE` if the address is covered by a 2 MiB or 1 GiB page.
+5. Clear the final 4 KiB entry and execute `invlpg`.
+
+Empty page tables are left in place; unmapping does not return them to the
+PMM. There is also no protection-change operation, and all page tables belong
+to the single kernel address space.
+
+Flag definitions live in `kernel/vmm.h`:
+
+| Flag | Meaning |
+| --- | --- |
+| `PTE_PRESENT` | Entry is valid |
+| `PTE_WRITABLE` | Page is writable |
+| `PTE_USER` | Page is accessible from ring 3 |
+| `PTE_HUGE` | Huge-page bit at PDPT/PD level |
+
+`vmm_map()` returns `VMM_OK`, `VMM_ERR_INVALID`, `VMM_ERR_NOMEM`,
+`VMM_ERR_HUGE`, or `VMM_ERR_NO_HHDM`. `vmm_unmap()` returns `VMM_OK`,
+`VMM_ERR_INVALID`, `VMM_ERR_HUGE`, `VMM_ERR_NO_HHDM`, or
+`VMM_ERR_NOT_MAPPED`.
+
+`vmm_dump(virt)` walks the same four levels and prints each entry, the page
+size, and the translated physical address. This is useful for confirming that
+kernel, HHDM, and newly created mappings resolve as expected.
+
+At boot, `kmain` runs a small mapping test. It allocates one frame, maps it at
+`0xFFFF900000000000`, writes `0xCAFEBABE`, reads the value back through both
+the new virtual mapping and the HHDM, dumps the page-table walk, unmaps the
+page, dumps it again, and prints how many frames the operation consumed:
+
+```text
+via virt: 0x00000000CAFEBABE
+via HHDM: 0x00000000CAFEBABE
+WALK 0xFFFF900000000000
+  -> 4KiB page, phys = 0x0000000000063000
+unmapped
+WALK 0xFFFF900000000000
+   -> NOT PRESENT
+frames used: 0x0000000000000004
+```
+
+The four frames cover the new PT, PD, PDPT, and the mapped data frame.
+Unmapping clears the final entry but does not reclaim those tables, so the
+frame count is unchanged. Addresses and counts can vary with the Limine
+version and memory map.
+
 ---
 
 ## 10. Framebuffer, boot screen, and console
@@ -1578,7 +1661,10 @@ The codebase intentionally avoids:
 
 ### Memory
 
-- No page-table construction or virtual memory manager.
+- `vmm_map()` and `vmm_unmap()` only handle 4 KiB pages in the existing kernel
+  address space. Empty page tables are not reclaimed, huge pages are not
+  split, and there is no protection-change or per-process address-space
+  support.
 - No kernel heap.
 - No memory protection or guard pages.
 - The PMM assumes a single CPU and does not lock the bitmap.
@@ -1644,7 +1730,10 @@ Near-term:
 
 Mid-term:
 
-- [ ] Build page tables and a virtual memory manager.
+- [x] Build basic 4-level page-table mapping and unmapping.
+- [ ] Add empty page-table reclamation, protection changes, and huge-page
+  splitting.
+- [ ] Build independent per-process address spaces.
 - [ ] Add a kernel heap.
 - [ ] Add ACPI table parsing.
 - [ ] Add APIC/IOAPIC support.

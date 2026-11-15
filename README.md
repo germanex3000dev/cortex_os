@@ -37,6 +37,8 @@ subsystems.
 - **PIT timer** configured to the classic ~18.2 Hz rate
 - **Bitmap physical memory manager** with frame allocation, freeing, and
   free-frame accounting
+- **Basic 4-level paging** with `vmm_map()` and `vmm_unmap()` for 4 KiB pages,
+  on-demand page-table allocation, and TLB invalidation
 - **Boot splash screen** that displays for about two seconds
 - **Full-screen framebuffer text console** with automatic wrapping and
   scrolling
@@ -61,7 +63,8 @@ subsystems.
 | Kernel location | Higher half, `0xffffffff80000000` |
 | Build output | `build/cortex.iso` (BIOS + UEFI hybrid) |
 | Serial console | COM1, `0x3F8`, 38400 baud, 8N1 |
-| Memory model | Limine HHDM + bitmap physical frame allocator |
+| Memory model | Limine HHDM + bitmap PMM + 4-level page tables |
+| Virtual memory | `vmm_map()` / `vmm_unmap()` for aligned 4 KiB pages |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
 | Keyboard | PS/2 scancode set 1 via IRQ1, 128-byte input queue |
@@ -194,7 +197,7 @@ PMM ALLOC A ... 0x0000000000060000
 PMM ALLOC B ... 0x0000000000061000
 PMM ALLOC C ... 0x0000000000062000
 PMM REUSE D ... 0x0000000000061000
-PMM FREE ...... 0x000000000000FE88
+PMM FREE ...... 0x000000000000FE84
 
 SYSTEM READY
 TYPE HELP FOR COMMANDS.
@@ -245,6 +248,7 @@ kmain()
     ├── idt_init()                exceptions, PIC remap, IRQs
     ├── dump_memmap()              Limine memory map over serial
     ├── pmm_init()                 frame bitmap
+    ├── vmm_init()                 HHDM offset for page-table access
     ├── PIT channel 0 setup
     ├── framebuffer boot screen
     ├── wait ~2 seconds (36 PIT ticks)
@@ -279,6 +283,7 @@ cortex_os/
 │   ├── keyboard.c/.h        # PS/2 scancode decoding and input queue
 │   ├── interrupts.S         # GDT/IDT loaders and interrupt stubs
 │   ├── pmm.c/.h             # bitmap physical memory manager
+│   ├── vmm.c/.h             # 4-level page-table walking and mapping
 │   ├── limine.h             # vendored Limine protocol header
 │   └── font8x8.h            # public-domain 8x8 bitmap font
 ├── limine/                  # vendored Limine binaries and source
@@ -340,7 +345,9 @@ framebuffer console, build flags, debugging, and known limitations — see
 This is an early kernel, so several important pieces are intentionally
 missing:
 
-- No page-table management beyond what Limine sets up
+- Only basic 4 KiB page mapping and unmapping; empty page tables are not
+  reclaimed, huge pages are not split, and there are no per-process address
+  spaces
 - No kernel heap or `malloc`
 - No user mode, syscalls, or process isolation
 - No scheduler or multitasking
@@ -367,8 +374,9 @@ missing:
 - [x] Physical frame allocation and freeing
 - [x] Framebuffer text console with wrapping and scrolling
 - [x] Interactive keyboard input and basic console commands
+- [x] Basic 4-level page-table mapping and unmapping
+- [ ] Empty page-table reclamation, protection changes, and huge-page handling
 - [ ] Kernel heap
-- [ ] Virtual memory manager and page tables
 - [ ] Timer and scheduler
 - [ ] User mode and syscalls
 - [ ] Filesystem and disk drivers
