@@ -1,7 +1,9 @@
+#include "gdt.h"
 #include "idt.h"
 #include "io.h"
 #include "keyboard.h"
 #include "serial.h"
+#include "syscall.h"
 #include <stdint.h>
 
 #define PIC1_COMMAND 0x20
@@ -22,6 +24,7 @@ static struct idt_ptr idt_pointer;
 static volatile uint64_t ticks = 0;
 
 extern void (*isr_stub_table[])(void);
+extern char kstack_syscall_top[];
 
 /* Assembly helper: load IDTR. */
 extern void idt_load(const struct idt_ptr *ptr);
@@ -143,11 +146,22 @@ void idt_init(void) {
     idt_set_gate((uint8_t)i, (uint64_t)isr_stub_table[i]);
   }
 
+  /* Double fault (vector 8) uses IST1 so that a corrupt kernel stack
+   * cannot cause a triple fault.  NMI (2) and machine check (18) also
+   * use dedicated IST slots. */
+  idt_set_ist(8, 1);  /* double fault -> IST1 */
+  idt_set_ist(2, 2);  /* NMI -> IST2 */
+  idt_set_ist(18, 3); /* machine check -> IST3 */
+
   pic_remap();
   idt_load(&idt_pointer);
   lapic_disable();
 
   __asm__ volatile("sti");
+}
+
+void idt_set_ist(uint8_t vector, uint8_t ist) {
+  idt[vector].ist = ist;
 }
 
 uint64_t timer_ticks(void) { return ticks; }
@@ -216,7 +230,24 @@ static void exception_halt(struct interrupt_frame *frame) {
     }
   }
 
-  serial_write("\nKernel halted. \n");
+  serial_write("\n");
+
+  /* A fault from ring 3 (CS & 3 != 0) kills the user process but must not
+   * bring down the kernel.  Rewrite the saved interrupt frame so that
+   * IRETQ returns to kernel mode at user_fault_return, which restores the
+   * kernel RSP and returns from run_user_program() to the shell. */
+  if ((frame->cs & 3) != 0) {
+    serial_write("USER PROCESS KILLED\n");
+
+    frame->rip = (uint64_t)&user_fault_return;
+    frame->cs = KERNEL_CS;
+    frame->rflags = 0x202; /* IF set */
+    frame->rsp = (uint64_t)&kstack_syscall_top;
+    frame->ss = KERNEL_DS;
+    return; /* isr_common will IRETQ to user_fault_return */
+  }
+
+  serial_write("Kernel halted. \n");
 
   for (;;) {
     __asm__ volatile("hlt");

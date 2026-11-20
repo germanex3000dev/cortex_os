@@ -20,14 +20,20 @@ SECTIONS {
   } :requests
 
   . = ALIGN(CONSTANT(MAXPAGESIZE));
+  __text_start = .;
   .text   : { *(.text .text.*) } :text
+  __text_end = .;
 
   . = ALIGN(CONSTANT(MAXPAGESIZE));
+  __rodata_start = .;
   .rodata : { *(.rodata .rodata.*) } :rodata
+  __rodata_end = .;
 
   . = ALIGN(CONSTANT(MAXPAGESIZE));
+  __data_start = .;
   .data   : { *(.data .data.*) } :data
   .bss    : { *(.bss .bss.*) *(COMMON) } :data
+  __data_end = .;
 
   /DISCARD/ : { *(.eh_frame*) *(.note .note.*) }
 }

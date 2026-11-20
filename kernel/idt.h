@@ -51,4 +51,10 @@ struct interrupt_frame {
 void idt_init(void);
 uint64_t timer_ticks(void);
 
+/* Set the IST (Interrupt Stack Table) index for an IDT entry.  IST 0 means
+ * no IST switch (use the current stack).  IST 1-7 switch to the
+ * corresponding TSS IST stack on entry.  Used for double fault so a
+ * corrupt kernel stack cannot triple-fault. */
+void idt_set_ist(uint8_t vector, uint8_t ist);
+
 #endif

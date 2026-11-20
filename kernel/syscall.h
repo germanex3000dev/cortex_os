@@ -1,0 +1,52 @@
+#ifndef SYSCALL_H
+#define SYSCALL_H
+
+#include <stdint.h>
+
+/* System call numbers (user-side ABI).
+ * Syscalls clobber RCX and R11 (user RIP and RFLAGS are saved there by
+ * SYSCALL).  All other registers are preserved by the kernel. */
+#define SYSCALL_EXIT    0
+#define SYSCALL_WRITE   1
+#define SYSCALL_WRITE2  2
+
+/* Special return value from syscall_dispatch: do not return to user mode,
+ * instead clean up the user address space and return to the kernel caller
+ * of run_user_program().  Distinct from (uint64_t)-1 used for unknown
+ * syscalls. */
+#define SYSCALL_RESULT_EXIT ((uint64_t)-2)
+
+/* Initialize EFER.SCE, STAR, LSTAR, SFMASK MSRs.  Must be called after
+ * the GDT/TSS are set up. */
+void syscall_init(void);
+
+/*
+ * Enter ring 3 via IRETQ.  Called from run_user_program() in main.c.
+ *
+ * pml4_phys : user PML4 physical address
+ * stack_top : user stack top (RSP for IRETQ)
+ * entry_rip : user entry RIP
+ * kernel_rsp: kernel RSP to restore on exit (value after `call enter_ring3`)
+ *
+ * Switches CR3, builds the IRETQ frame (SS=0x1B, RSP=stack_top,
+ * RFLAGS=0x202, CS=0x23, RIP=entry_rip), and enters ring 3.  Does not
+ * return on the normal path.  When the user program exits or faults,
+ * control comes back via syscall_exit_path or user_fault_return which
+ * restore the kernel RSP and `ret` to the caller of run_user_program().
+ */
+void enter_ring3(uint64_t pml4_phys, uint64_t stack_top,
+                 uint64_t entry_rip, uint64_t kernel_rsp);
+
+/* Entered by IRETQ when a ring-3 fault kills the user process.  Restores
+ * the kernel RSP and returns to run_user_program(). */
+void user_fault_return(void);
+
+/* The current kernel PML4 physical address (set by main.c after
+ * vmm_kernel_init).  Needed to switch back after a user program runs. */
+extern uint64_t kernel_pml4_phys;
+
+/* Set to 1 by the exception handler or syscall exit path when a user
+ * process is being terminated.  Checked by run_user_program. */
+extern volatile int user_killed;
+
+#endif

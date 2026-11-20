@@ -6,6 +6,7 @@
 #include "limine.h"
 #include "pmm.h"
 #include "serial.h"
+#include "syscall.h"
 #include "vmm.h"
 
 #include <stdbool.h>
@@ -49,9 +50,36 @@ __attribute__((
         .response = NULL,
 };
 
+__attribute__((used, section(".limine_requests"))) static volatile struct
+    limine_executable_address_request exec_addr_request = {
+        .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+        .revision = 0,
+        .response = NULL,
+};
+
 __attribute__((used,
                section(".limine_requests_end_marker"))) static volatile uint64_t
     limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
+
+/* ---- User-program support ---------------------------------------------- */
+
+/* When set, the first user program runs automatically at boot (before the
+ * shell), so the test can be verified headless over serial. */
+#define USER_SELFTEST 1
+extern char user_hello_start[];
+extern char user_hello_end[];
+extern char user_badread_start[];
+extern char user_badread_end[];
+void run_user_program(uint64_t entry_rip);
+
+/* The user program blob is copied from user_prog_start to user_prog_end.
+ * The caller sets these before calling run_user_program(). */
+static const char *user_prog_start;
+static const char *user_prog_end;
+
+/* HHDM offset, captured from Limine before the CR3 switch.  Used by
+ * run_user_program() to copy the user blob into a mapped page. */
+static uint64_t g_hhdm_offset;
 
 /* ---- Framebuffer console ------------------------------------------------ */
 
@@ -392,6 +420,7 @@ static void console_execute(void) {
     console_write("  TICKS  SHOW PIT TICKS\n");
     console_write("  ECHO   PRINT TEXT\n");
     console_write("  HALT   STOP THE PROCESSOR\n");
+    console_write("  RUN    RUN THE RING 3 PROGRAM\n");
   } else if (line_equals("clear")) {
     console_clear();
   } else if (line_equals("mem")) {
@@ -407,6 +436,11 @@ static void console_execute(void) {
     console_write("\n");
   } else if (line_equals("halt")) {
     console_halt();
+  } else if (line_equals("run")) {
+user_prog_start = user_hello_start;
+    user_prog_end = user_hello_end;
+    run_user_program(0x400000);
+    console_write("USER: program finished\n");
   } else {
     console_write("UNKNOWN COMMAND: ");
     console_write(input_line);
@@ -452,7 +486,92 @@ static void console_input_char(char c) {
   }
 }
 
-/* ---- Kernel entry ------------------------------------------------------- */
+/* ---- run_user_program -------------------------------------------------- */
+
+/*
+ * Create a user address space, map the user_hello program at 0x400000 and a
+ * user stack just below 0x0000800000000000, then enter ring 3 via IRETQ.
+ * When the program exits or faults, CR3 is switched back to the kernel
+ * PML4, the user address space is destroyed, and this function returns to
+ * its caller (the shell).
+ */
+void run_user_program(uint64_t entry_rip) {
+  uint64_t before = pmm_free_count();
+
+  /* Create a new address space (shallow-copies the kernel half of the
+   * current PML4). */
+  uint64_t user_pml4 = vmm_create_address_space();
+  if (user_pml4 == 0) {
+    serial_write("USER: failed to create address space\n");
+    return;
+  }
+
+  /* Map the code page at 0x400000: user, read+execute (not writable). */
+  uint64_t code_frame = pmm_alloc_frame();
+  if (code_frame == 0) {
+    serial_write("USER: out of memory (code)\n");
+    vmm_destroy_address_space(user_pml4);
+    return;
+  }
+
+  /* Copy the user program blob through the HHDM.  The blob is the
+   * contiguous region from user_prog_start to user_prog_end in the
+   * kernel's memory (set by the caller). */
+  uint64_t blob_size = (uint64_t)user_prog_end - (uint64_t)user_prog_start;
+  for (uint64_t i = 0; i < blob_size; i++) {
+    *(volatile uint8_t *)(g_hhdm_offset + code_frame + i) =
+        ((volatile uint8_t *)user_prog_start)[i];
+  }
+
+  if (vmm_map_user_in(user_pml4, 0x400000, code_frame,
+                      PTE_PRESENT | PTE_USER) != VMM_OK) {
+    serial_write("USER: failed to map code page\n");
+    vmm_destroy_address_space(user_pml4);
+    return;
+  }
+
+  /* Map the user stack just below the user-space limit. */
+  uint64_t stack_top = USER_VMA_LIMIT - PAGE_SIZE;
+  uint64_t stack_frame = pmm_alloc_frame();
+  if (stack_frame == 0) {
+    serial_write("USER: out of memory (stack)\n");
+    vmm_destroy_address_space(user_pml4);
+    return;
+  }
+
+  if (vmm_map_user_in(user_pml4, stack_top, stack_frame,
+                      PTE_PRESENT | PTE_WRITABLE | PTE_USER) != VMM_OK) {
+    serial_write("USER: failed to map stack\n");
+    vmm_destroy_address_space(user_pml4);
+    return;
+  }
+
+  /* Set TSS rsp0 to the kernel stack. */
+  {
+    struct tss *tss = gdt_get_tss();
+    tss->rsp0 = gdt_get_rsp0_top();
+  }
+
+  /* Save current RSP for enter_ring3. */
+  uint64_t kernel_rsp;
+  __asm__ volatile("mov %%rsp, %0" : "=r"(kernel_rsp));
+
+  enter_ring3(user_pml4, stack_top, entry_rip, kernel_rsp);
+
+  /* Clean up: destroy the address space (frees all user pages). */
+  vmm_destroy_address_space(user_pml4);
+
+  uint64_t after = pmm_free_count();
+  serial_write("USER: free frames after: ");
+  serial_write_hex(after);
+  serial_write("\n");
+
+  if (before == after) {
+    serial_write("USER: no leaked frames\n");
+  } else {
+    serial_write("USER: WARNING: frame count changed\n");
+  }
+}
 static const char *memmap_type_name(uint64_t type) {
   switch (type) {
   case LIMINE_MEMMAP_USABLE:
@@ -512,6 +631,20 @@ void kmain(void) {
   gdt_init();
   serial_write("CORTEX_OS: GDT loaded\n");
 
+  /* Set up TSS stack pointers (the stacks are allocated in gdt.c). */
+  {
+    struct tss *tss = gdt_get_tss();
+    tss->rsp0 = gdt_get_rsp0_top();
+    tss->ist1 = gdt_get_ist1_top();
+    tss->iopb_offset = (uint16_t)sizeof(struct tss); /* no I/O bitmap */
+
+    serial_write("TSS rsp0: ");
+    serial_write_hex(tss->rsp0);
+    serial_write("\nTSS ist1: ");
+    serial_write_hex(tss->ist1);
+    serial_write("\n");
+  }
+
   keyboard_init();
   serial_write("CORTEX_OS: keyboard input ready\n");
 
@@ -550,8 +683,84 @@ void kmain(void) {
   serial_write_hex(pmm_free_count());
   serial_write("\n");
 
-  vmm_init(hhdm_request.response->offset);
+  /* Capture everything we need from Limine's response structures while we
+   * are still on Limine's page tables. After the CR3 switch those structures
+   * are no longer guaranteed to be mapped (only the kernel image and the
+   * HHDM are), so copy the values we need into locals. */
+  uint64_t hhdm_offset = hhdm_request.response->offset;
+  g_hhdm_offset = hhdm_offset;
+  uint64_t phys_base = exec_addr_request.response->physical_base;
+  uint64_t virt_base = exec_addr_request.response->virtual_base;
 
+  /* The framebuffer structure lives in Limine-allocated memory that is not
+   * part of our new page tables. Copy it into kernel memory (.bss, which we
+   * map ourselves) and point fb at the copy so the console keeps working
+   * after the switch. fb->address is an HHDM virtual address and stays
+   * translated through our HHDM mapping. */
+  if (framebuffer_request.response == NULL ||
+      framebuffer_request.response->framebuffer_count < 1) {
+    serial_write("CORTEX_OS: no framebuffer available\n");
+    for (;;) {
+      __asm__ volatile("hlt");
+    }
+  }
+  static struct limine_framebuffer fb_copy;
+  fb_copy = *framebuffer_request.response->framebuffers[0];
+  fb = &fb_copy;
+  uint64_t fb_addr = (uint64_t)fb->address;
+
+  /* Build the kernel's own page tables and switch to them. From here on the
+   * kernel runs on its own PML4 instead of Limine's. */
+  uint64_t pml4 = vmm_kernel_init(hhdm_offset,
+                                  memmap_request.response,
+                                  exec_addr_request.response);
+  if (pml4 == 0) {
+    serial_write("VMM: kernel PML4 initialization failed\n");
+    for (;;) {
+      __asm__ volatile("hlt");
+    }
+  }
+
+  /* Read RSP while still on Limine's tables. The stack lives in
+   * BOOTLOADER_RECLAIMABLE memory reached through the HHDM, which stays
+   * mapped after the switch, so the stack remains valid. */
+  uint64_t rsp;
+  __asm__ volatile("mov %%rsp, %0" : "=r"(rsp));
+
+  serial_write("current RSP: ");
+  serial_write_hex(rsp);
+  serial_write("\n");
+
+  serial_write("section addresses: text ");
+  serial_write_hex((uint64_t)__text_start);
+  serial_write("-");
+  serial_write_hex((uint64_t)__text_end);
+  serial_write(" rodata ");
+  serial_write_hex((uint64_t)__rodata_start);
+  serial_write("-");
+  serial_write_hex((uint64_t)__rodata_end);
+  serial_write(" data ");
+  serial_write_hex((uint64_t)__data_start);
+  serial_write("-");
+  serial_write_hex((uint64_t)__data_end);
+  serial_write("\n");
+
+  /* Switch to the kernel PML4 with interrupts disabled. CR3 holds the
+   * physical address of the new PML4. The "memory" clobber tells the
+   * compiler that the switch may invalidate every cached memory reference. */
+  __asm__ volatile("cli");
+  __asm__ volatile("mov %0, %%cr3" : : "r"(pml4) : "memory");
+  __asm__ volatile("sti");
+
+  serial_write("switched to kernel PML4\n");
+
+  /* Remember the kernel PML4 so we can switch back after user programs. */
+  kernel_pml4_phys = pml4;
+
+  /* Initialize SYSCALL MSRs (EFER.SCE, STAR, LSTAR, SFMASK). */
+  syscall_init();
+
+  /* Re-run the existing tests on the new page tables. */
   uint64_t before = pmm_free_count();
   uint64_t frame = pmm_alloc_frame();
   uint64_t v = 0xFFFF900000000000ULL;
@@ -564,7 +773,7 @@ void kmain(void) {
     serial_write_hex(*(volatile uint64_t *)v);
     serial_write("\nvia HHDM: ");
     serial_write_hex(
-        *(volatile uint64_t *)(frame + hhdm_request.response->offset));
+        *(volatile uint64_t *)(frame + hhdm_offset));
     serial_write("\n");
     vmm_dump(v);
 
@@ -581,22 +790,30 @@ void kmain(void) {
   serial_write("\n");
 
   vmm_dump((uint64_t)&kmain);
-  vmm_dump(hhdm_request.response->offset + 0x10000);
+
+  /* Cross-check: the physical address of &kmain must equal
+   * virt - virtual_base + physical_base. */
+  {
+    uint64_t kmain_virt = (uint64_t)&kmain;
+    uint64_t kmain_phys_expected =
+        phys_base + (kmain_virt - virt_base);
+    serial_write("kmain virt: ");
+    serial_write_hex(kmain_virt);
+    serial_write(" expected phys: ");
+    serial_write_hex(kmain_phys_expected);
+    serial_write("\n");
+  }
+
+  vmm_dump(hhdm_offset + 0x10000);
+
+  /* Dump the framebuffer address: it is an HHDM virtual address and must
+   * remain translated after the switch. */
+  vmm_dump(fb_addr);
 
   /* Make sure PIT channel 0 is running at the classic ~18.2 Hz. */
   outb(0x43, 0x36);
   outb(0x40, 0x00);
   outb(0x40, 0x00);
-
-  if (framebuffer_request.response == NULL ||
-      framebuffer_request.response->framebuffer_count < 1) {
-    serial_write("CORTEX_OS: no framebuffer available\n");
-    for (;;) {
-      __asm__ volatile("hlt");
-    }
-  }
-
-  fb = framebuffer_request.response->framebuffers[0];
 
   const uint32_t black = 0x000000;
   const uint32_t red = 0xFF0000;
@@ -722,9 +939,22 @@ void kmain(void) {
 
   serial_write("CORTEX_OS: framebuffer console ready\n");
 
+#if USER_SELFTEST
+  serial_write("CORTEX_OS: running user selftest\n");
+  user_prog_start = user_hello_start;
+  user_prog_end = user_hello_end;
+  run_user_program(0x400000);
+#endif
+
   for (;;) {
     char c;
+    /* Poll the PS/2 keyboard first, then the serial port (for headless
+     * testing — we can type commands via the serial console). */
     while (keyboard_getchar(&c)) {
+      console_input_char(c);
+    }
+    serial_poll();
+    while (serial_getchar(&c)) {
       console_input_char(c);
     }
     __asm__ volatile("hlt");

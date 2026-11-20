@@ -17,7 +17,9 @@ LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
 OBJS    := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
            $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o \
-           $(BUILD)/keyboard.o $(BUILD)/vmm.o
+           $(BUILD)/keyboard.o $(BUILD)/vmm.o $(BUILD)/syscall.o \
+           $(BUILD)/syscall_stubs.o $(BUILD)/user_hello.o \
+           $(BUILD)/user_badread.o
 
 .PHONY: all clean run run-uefi
 
