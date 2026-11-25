@@ -49,4 +49,10 @@ extern uint64_t kernel_pml4_phys;
  * process is being terminated.  Checked by run_user_program. */
 extern volatile int user_killed;
 
+/* Exit status of the last user program: user_exited is 1 only if the
+ * program reached the exit() syscall; user_exit_code then holds its code.
+ * run_user_program() resets both before entering ring 3. */
+extern volatile int user_exited;
+extern volatile uint64_t user_exit_code;
+
 #endif

@@ -13,11 +13,11 @@ It is not a usable general-purpose OS yet. It is a compact, readable base for
 learning how a 64-bit kernel gets from the bootloader to its first running
 subsystems.
 
-> **Status:** early development. The kernel currently boots, handles
-> exceptions and hardware IRQs, initializes a physical frame bitmap, shows a
-> two-second boot screen, and transitions to an interactive framebuffer text
-> console. There is no scheduler, filesystem, userspace, or general-purpose
-> allocator yet.
+> **Status:** early development. The kernel boots via Limine (BIOS) or our
+> own custom EFI loader (UEFI), handles exceptions/IRQs, initializes a frame
+> bitmap, and runs ELF programs in ring 3 from a tar initramfs. See
+> `README.programs.md` for writing programs. There is still no scheduler,
+> disk filesystem, or general-purpose heap.
 
 ------------------------------------------------------------------------
 
@@ -349,15 +349,14 @@ missing:
   reclaimed, huge pages are not split, and there are no per-process address
   spaces
 - No kernel heap or `malloc`
-- No user mode, syscalls, or process isolation
+- Minimal user mode: one program at a time, fixed stack, no scheduler
 - No scheduler or multitasking
-- No filesystem or block-device driver
+- No disk filesystem: the initramfs is a read-only tar archive in memory
 - No ACPI, APIC, SMP, or multicore support
 - No networking
 - Keyboard support is limited to PS/2 scancode set 1; arrow keys and other
   extended keys are ignored, so there is no cursor movement within a line
-- The console command line is minimal: no history, editing buffer, pipes, or
-  external programs
+- The console command line is minimal: no history, editing buffer, or pipes
 - No automated test suite
 
 ------------------------------------------------------------------------
@@ -378,8 +377,9 @@ missing:
 - [ ] Empty page-table reclamation, protection changes, and huge-page handling
 - [ ] Kernel heap
 - [ ] Timer and scheduler
-- [ ] User mode and syscalls
-- [ ] Filesystem and disk drivers
+- [x] User mode and syscalls
+- [x] tar initramfs (in-memory)
+- [ ] Disk filesystem and block drivers
 - [ ] Automated boot tests
 
 ------------------------------------------------------------------------

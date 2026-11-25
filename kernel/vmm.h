@@ -50,6 +50,14 @@ int vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
 int vmm_unmap(uint64_t virt);
 void vmm_dump(uint64_t virt);
 
+/* Translate a virtual address through an arbitrary page table (physical PML4
+ * address) or, for vmm_translate(), through the tables currently in CR3.
+ * On success returns VMM_OK, writes the physical address to *phys_out and the
+ * raw leaf PTE (huge-page entries included) to *flags_out (may be NULL). */
+int vmm_translate_in(uint64_t pml4_phys, uint64_t virt, uint64_t *phys_out,
+                     uint64_t *flags_out);
+int vmm_translate(uint64_t virt, uint64_t *phys_out, uint64_t *flags_out);
+
 /* Build the kernel's own PML4 and return its physical address. */
 uint64_t vmm_kernel_init(uint64_t hhdm_offset,
                          struct limine_memmap_response *mm,

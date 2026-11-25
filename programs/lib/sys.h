@@ -1,0 +1,67 @@
+/* cortex_os user-space syscall ABI.
+ *
+ * Syscalls use the `syscall` instruction:
+ *   RAX = syscall number, RDI/RSI/RDX/R10 = arguments, RCX/R11 clobbered.
+ *
+ * RAX must be declared as an OUTPUT constraint so the compiler knows the
+ * syscall overwrites it (otherwise it may only set it once before a loop). */
+#ifndef USER_SYS_H
+#define USER_SYS_H
+
+#include <stdint.h>
+
+#define SYS_EXIT  0  /* void sys_exit(uint64_t code) */
+#define SYS_PUTCHAR 1 /* void sys_putchar(char c) - writes one char        */
+#define SYS_WRITE 2  /* long sys_write(const char *buf, uint64_t len)     */
+
+static inline void sys_exit(uint64_t code) {
+  __asm__ volatile("syscall"
+                   :
+                   : "a"((uint64_t)SYS_EXIT), "D"(code)
+                   : "rcx", "r11", "memory");
+  __builtin_unreachable();
+}
+
+static inline void sys_putchar(char c) {
+  uint64_t ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_PUTCHAR),
+                     "D"((uint64_t)(unsigned char)c), "S"((uint64_t)0)
+                   : "rcx", "r11", "memory");
+}
+
+static inline long sys_write(const char *buf, uint64_t len) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_WRITE), "D"(buf), "S"(len)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+static inline uint64_t sys_strlen(const char *s) {
+  uint64_t n = 0;
+  while (s[n]) n++;
+  return n;
+}
+
+static inline void sys_puts(const char *s) { sys_write(s, sys_strlen(s)); }
+
+/* Helper: write an unsigned 64-bit value in decimal. */
+static inline void sys_putu64(uint64_t value) {
+  char buf[21];
+  int i = 20;
+  buf[i] = '\0';
+  if (value == 0) {
+    buf[--i] = '0';
+  } else {
+    while (value) {
+      buf[--i] = (char)('0' + (value % 10));
+      value /= 10;
+    }
+  }
+  sys_write(&buf[i], 20 - i);
+}
+
+#endif

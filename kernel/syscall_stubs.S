@@ -85,12 +85,19 @@ syscall_entry:
 /* run_user_program()'s caller (the shell).                             */
 /* ------------------------------------------------------------------ */
 syscall_exit_path:
-    /* Restore RSP to just after the pushes (before the CALL return addr). */
-    mov syscall_stack_save(%rip), %rsp
-    add $(13 * 8 + 8), %rsp      /* 13 pushes + call return address */
-
     /* Restore the kernel RSP saved before entering ring 3. */
     mov kernel_rsp_save(%rip), %rsp
+
+    /* The user address space is destroyed next (in run_user_program), so
+     * switch back to the kernel PML4 first; the user PML4 frame is freed
+     * below. */
+    mov kernel_pml4_save(%rip), %rax
+    mov %rax, %cr3
+
+    /* The kernel was entered via SYSCALL, which SFMASK masks IF, DF and
+     * TF.  Re-enable interrupts so the shell runs with IF set, as it did
+     * before the user program started. */
+    sti
 
     ret                          /* pop return address from `call enter_ring3` */
 .size syscall_exit_path, . - syscall_exit_path
@@ -140,6 +147,13 @@ enter_ring3:
 .global user_fault_return
 .type user_fault_return, @function
 user_fault_return:
+    /* The user address space is destroyed next (in run_user_program), so
+     * switch back to the kernel PML4 first; the user PML4 frame is freed
+     * below.  (RFLAGS was rewritten to 0x202 by exception_halt, so IF is
+     * already set in kernel mode.) */
+    mov kernel_pml4_save(%rip), %rax
+    mov %rax, %cr3
+
     /* Restore the kernel RSP saved before entering ring 3. */
     mov kernel_rsp_save(%rip), %rsp
     ret                          /* pop return address from `call enter_ring3` */

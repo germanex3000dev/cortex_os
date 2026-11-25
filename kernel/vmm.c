@@ -568,3 +568,60 @@ uint64_t vmm_kernel_init(uint64_t hhdm_offset,
 
   return pml4;
 }
+
+/* ---- Translation -------------------------------------------------------- */
+
+/* Walk `pml4_phys` and translate `virt`.  On success writes the physical
+ * address (including any offset into a huge page) to *phys_out and the raw
+ * leaf entry to *flags_out.  Handles 1 GiB / 2 MiB huge pages.  Used by the
+ * ELF loader to detect already-mapped pages and by the syscall dispatcher
+ * to safely validate user pointers without risking a kernel page fault. */
+int vmm_translate_in(uint64_t pml4_phys, uint64_t virt, uint64_t *phys_out,
+                     uint64_t *flags_out) {
+  if (hhdm == 0 || phys_out == NULL) {
+    return VMM_ERR_NO_HHDM;
+  }
+
+  uint64_t table_phys = pml4_phys;
+
+  for (uint32_t level = 0; level < 4; level++) {
+    uint64_t *table = (uint64_t *)(hhdm + table_phys);
+    uint64_t index = (virt >> shifts[level]) & 0x1FF;
+    uint64_t entry = table[index];
+
+    if ((entry & PTE_PRESENT) == 0) {
+      return VMM_ERR_NOT_MAPPED;
+    }
+
+    if (level == 3) {
+      *phys_out = (entry & PTE_ADDR_MASK) | (virt & (PAGE_SIZE - 1));
+      if (flags_out != NULL) {
+        *flags_out = entry;
+      }
+      return VMM_OK;
+    }
+
+    if ((entry & PTE_HUGE) != 0) {
+      /* Huge leaf at PDPT (1 GiB) or PD (2 MiB) level. */
+      uint32_t shift = shifts[level + 1];
+      uint64_t mask = (1ULL << shift) - 1;
+      *phys_out = (entry & PTE_ADDR_MASK & ~mask) | (virt & mask);
+      if (flags_out != NULL) {
+        *flags_out = entry;
+      }
+      return VMM_OK;
+    }
+
+    table_phys = entry & PTE_ADDR_MASK;
+  }
+
+  return VMM_ERR_NOT_MAPPED;
+}
+
+/* Same as vmm_translate_in, but walks the page tables currently loaded in
+ * CR3 (i.e. the address space active right now). */
+int vmm_translate(uint64_t virt, uint64_t *phys_out, uint64_t *flags_out) {
+  uint64_t cr3;
+  __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+  return vmm_translate_in(cr3 & PTE_ADDR_MASK, virt, phys_out, flags_out);
+}

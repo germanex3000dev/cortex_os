@@ -1,3 +1,4 @@
+#include "console.h"
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
@@ -17,6 +18,12 @@ uint64_t kernel_pml4_phys = 0;
 
 /* Set to 1 when a user process is being terminated. */
 volatile int user_killed = 0;
+
+/* Exit status of the most recent user program.  user_exited distinguishes a
+ * clean exit() from termination by fault (user_fault_return path), which
+ * never reaches SYSCALL_EXIT. */
+volatile int user_exited = 0;
+volatile uint64_t user_exit_code = 0;
 
 /* EFER MSR bits. */
 #define MSR_EFER    0xC0000080
@@ -87,27 +94,39 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     serial_write("USER: exit syscall (code ");
     serial_write_hex(arg1);
     serial_write(")\n");
+    user_exit_code = arg1;
+    user_exited = 1;
     return SYSCALL_RESULT_EXIT;
 
   case SYSCALL_WRITE:
-    serial_putc((char)arg1);
+    kputchar((char)arg1);
     return 0;
 
-  case SYSCALL_WRITE2:
-    /* write(buf, len): validate user pointer, print each char. */
-    if (arg1 >= USER_VMA_LIMIT || arg2 >= USER_VMA_LIMIT ||
-        arg1 + arg2 > USER_VMA_LIMIT) {
+  case SYSCALL_WRITE2: {
+    /* write(buf, len): validate the user pointer by walking the *current*
+     * page tables (we run on the user's CR3), then print byte by byte.
+     * The walk guarantees each page is present and user-accessible, so the
+     * dereference below cannot fault. */
+    uint64_t len = arg2;
+    if (arg1 >= USER_VMA_LIMIT || len > USER_VMA_LIMIT ||
+        arg1 + len < arg1 || arg1 + len > USER_VMA_LIMIT) {
       serial_write("USER: write2 bad pointer\n");
       return (uint64_t)-1;
     }
-    /* Cannot safely dereference user memory without mapping checks in this
-     * simple kernel; just echo the pointer/length. */
-    serial_write("USER: write2 (ptr ");
-    serial_write_hex(arg1);
-    serial_write(", len ");
-    serial_write_hex(arg2);
-    serial_write(")\n");
-    return arg2;
+
+    const char *buf = (const char *)arg1;
+    for (uint64_t i = 0; i < len; i++) {
+      uint64_t phys;
+      uint64_t flags;
+      if (vmm_translate((uint64_t)(buf + i), &phys, &flags) != VMM_OK ||
+          (flags & PTE_USER) == 0) {
+        serial_write("USER: write2 unmapped page\n");
+        return (uint64_t)-1;
+      }
+      kputchar(buf[i]);
+    }
+    return len;
+  }
 
   default:
     serial_write("USER: unknown syscall ");

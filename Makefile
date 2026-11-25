@@ -7,6 +7,8 @@ BUILD   := build
 ISO_DIR := $(BUILD)/iso
 KERNEL  := $(BUILD)/kernel.elf
 ISO     := $(BUILD)/cortex.iso
+EFI_APP := $(BUILD)/BOOTX64.EFI
+ESP_IMG := $(BUILD)/esp.img
 
 CFLAGS  := -std=gnu11 -O2 -g \
            -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
@@ -15,18 +17,37 @@ CFLAGS  := -std=gnu11 -O2 -g \
 
 LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
+# UEFI application: Microsoft x64 ABI, PE32+ with DIR64 relocations.
+EFI_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra \
+               -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+               -mno-red-zone -mcmodel=large -fno-ident \
+               -fno-asynchronous-unwind-tables -Ikernel -Iefi
+EFI_LDFLAGS := -nostdlib -mi386pep --subsystem 10 --image-base 0x1000000 \
+               --enable-reloc-section -e efi_main
+
 OBJS    := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
            $(BUILD)/idt.o $(BUILD)/interrupts.o $(BUILD)/pmm.o \
            $(BUILD)/keyboard.o $(BUILD)/vmm.o $(BUILD)/syscall.o \
            $(BUILD)/syscall_stubs.o $(BUILD)/user_hello.o \
-           $(BUILD)/user_badread.o
+           $(BUILD)/user_badread.o $(BUILD)/initrd.o $(BUILD)/elf.o
 
-.PHONY: all clean run run-uefi
+EFI_OBJS := $(BUILD)/efi_main.o
+
+# Userspace programs: every programs/*.c becomes bin/<name> in the initrd.
+PROG_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra \
+               -ffreestanding -fno-stack-protector -fno-pic -fno-pie -no-pie \
+               -mno-red-zone -nostdlib -Iprograms/lib
+PROG_SRCS   := $(wildcard programs/*.c)
+PROGRAMS    := $(patsubst programs/%.c,$(BUILD)/programs/%,$(PROG_SRCS))
+PROG_CRT0   := $(BUILD)/programs/crt0.o
+INITRD_STAGE := $(BUILD)/initrd_stage
+
+.PHONY: all clean run run-uefi test-uefi
 
 all: $(ISO)
 
-$(BUILD):
-	mkdir -p $(BUILD)
+$(BUILD) $(BUILD)/efi:
+	mkdir -p $@
 
 $(KERNEL): $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
@@ -37,17 +58,58 @@ $(BUILD)/%.o: kernel/%.c $(wildcard kernel/*.h) | $(BUILD)
 $(BUILD)/%.o: kernel/%.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(ISO): $(KERNEL) limine.conf | $(BUILD)
+$(EFI_APP): $(EFI_OBJS) | $(BUILD)
+	$(LD) $(EFI_LDFLAGS) -o $@ $(EFI_OBJS)
+
+$(BUILD)/efi_main.o: efi/main.c efi/uefi.h $(wildcard kernel/*.h) | $(BUILD)
+	$(CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/programs:
+	mkdir -p $@
+
+$(PROG_CRT0): programs/crt0.S | $(BUILD)/programs
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(BUILD)/programs/%: programs/%.c $(PROG_CRT0) programs/linker.ld programs/lib/sys.h | $(BUILD)/programs
+	$(CC) $(PROG_CFLAGS) -T programs/linker.ld -z max-page-size=0x1000 \
+		-o $@ $(PROG_CRT0) $<
+
+# Build initrd.tar from initrd/ plus the compiled programs under bin/.
+$(INITRD_STAGE): $(PROGRAMS)
+	rm -rf $@
+	mkdir -p $@/bin
+	cp -r initrd/. $@/
+	@for p in $(PROGRAMS); do cp $$p $@/bin/$$(basename $$p); done
+
+initrd.tar: $(INITRD_STAGE) $(wildcard initrd/*)
+	tar --format=ustar -cf $@ -C $(INITRD_STAGE) .
+
+# Build a FAT ESP image with the loader and files our loader reads.
+$(ESP_IMG): $(EFI_APP) $(KERNEL) initrd.tar | $(BUILD)
+	rm -f $@
+	truncate -s 1440K $@
+	mformat -i $@ ::
+	mmd -i $@ ::/EFI ::/EFI/BOOT
+	mcopy -i $@ $(EFI_APP) ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(KERNEL) ::/kernel.elf
+	mcopy -i $@ initrd.tar ::/initrd.tar
+
+$(ISO): $(KERNEL) limine.conf initrd.tar $(ESP_IMG) | $(BUILD)
 	rm -rf $(ISO_DIR)
 	mkdir -p $(ISO_DIR)/boot/limine $(ISO_DIR)/EFI/BOOT
 	cp $(KERNEL) $(ISO_DIR)/boot/kernel
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
-	cp limine/limine-bios.sys limine/limine-bios-cd.bin limine/limine-uefi-cd.bin $(ISO_DIR)/boot/limine/
-	cp limine/BOOTX64.EFI $(ISO_DIR)/EFI/BOOT/BOOTX64.EFI
+	cp limine/limine-bios.sys limine/limine-bios-cd.bin $(ISO_DIR)/boot/limine/
+	# Our custom loader is the UEFIboot image; Limine remains BIOS-only.
+	cp $(ESP_IMG) $(ISO_DIR)/boot/esp.img
+	cp $(EFI_APP) $(ISO_DIR)/EFI/BOOT/BOOTX64.EFI
+	cp $(KERNEL) $(ISO_DIR)/kernel.elf
+	cp initrd.tar $(ISO_DIR)/boot/initrd.tar
+	cp initrd.tar $(ISO_DIR)/initrd.tar
 	$(XORRISO) -as mkisofs \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
-		--efi-boot boot/limine/limine-uefi-cd.bin \
+		--efi-boot boot/esp.img \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(ISO_DIR) -o $@
 	$(LIMINE) bios-install $@
@@ -55,11 +117,21 @@ $(ISO): $(KERNEL) limine.conf | $(BUILD)
 run: $(ISO)
 	qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
 
-OVMF := /usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_DIR := /usr/share/OVMF
 
 run-uefi: $(ISO)
+	cp $(OVMF_DIR)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS.fd
 	qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d -serial stdio \
-		-drive if=pflash,format=raw,readonly=on,file=$(OVMF)
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
+
+# Headless UEFI smoke test via serial.
+test-uefi: $(ISO)
+	cp $(OVMF_DIR)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS.fd
+	timeout 30 qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d \
+		-display none -serial stdio \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
 
 clean:
 	rm -rf $(BUILD)

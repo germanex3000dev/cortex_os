@@ -1,6 +1,9 @@
+#include "console.h"
+#include "elf.h"
 #include "font8x8.h"
 #include "gdt.h"
 #include "idt.h"
+#include "initrd.h"
 #include "io.h"
 #include "keyboard.h"
 #include "limine.h"
@@ -24,13 +27,22 @@ __attribute__((used, section(".limine_requests"))) static volatile uint64_t
 
 __attribute__((
     used,
+    section(".limine_requests"))) static volatile struct limine_module_request
+    module_request = {
+        .id = LIMINE_MODULE_REQUEST_ID,
+        .revision = 0,
+        /* .response is filled in by the Limine bootloader after handoff. */
+    };
+
+__attribute__((
+    used,
     section(
         ".limine_requests"))) static volatile struct limine_framebuffer_request
     framebuffer_request = {
         .id = LIMINE_FRAMEBUFFER_REQUEST_ID,
         .revision = 0,
-        .response = NULL,
-};
+        /* .response is filled in by the Limine bootloader after handoff. */
+    };
 
 __attribute__((
     used,
@@ -38,8 +50,8 @@ __attribute__((
     memmap_request = {
         .id = LIMINE_MEMMAP_REQUEST_ID,
         .revision = 0,
-        .response = NULL,
-};
+        /* .response is filled in by the Limine bootloader after handoff. */
+    };
 
 __attribute__((
     used,
@@ -47,39 +59,46 @@ __attribute__((
     hhdm_request = {
         .id = LIMINE_HHDM_REQUEST_ID,
         .revision = 0,
-        .response = NULL,
-};
+        /* .response is filled in by the Limine bootloader after handoff. */
+    };
 
 __attribute__((used, section(".limine_requests"))) static volatile struct
     limine_executable_address_request exec_addr_request = {
         .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
         .revision = 0,
-        .response = NULL,
-};
+        /* .response is filled in by the Limine bootloader after handoff. */
+    };
 
 __attribute__((used,
                section(".limine_requests_end_marker"))) static volatile uint64_t
     limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
-/* ---- User-program support ---------------------------------------------- */
+/* ---- Program loading ---------------------------------------------------- */
 
-/* When set, the first user program runs automatically at boot (before the
- * shell), so the test can be verified headless over serial. */
+/* When set, an ELF program from the initrd (/bin/hello) runs automatically
+ * at boot (before the shell), so the loader can be verified headless over
+ * serial. */
 #define USER_SELFTEST 1
-extern char user_hello_start[];
-extern char user_hello_end[];
-extern char user_badread_start[];
-extern char user_badread_end[];
-void run_user_program(uint64_t entry_rip);
-
-/* The user program blob is copied from user_prog_start to user_prog_end.
- * The caller sets these before calling run_user_program(). */
-static const char *user_prog_start;
-static const char *user_prog_end;
 
 /* HHDM offset, captured from Limine before the CR3 switch.  Used by
- * run_user_program() to copy the user blob into a mapped page. */
+ * run_program() to zero frames and copy program data into mapped pages. */
 static uint64_t g_hhdm_offset;
+
+/* Active user PML4. Kept in .data (not on the stack) because the syscall
+ * exit path re-enables interrupts while the shell's stack frame is still
+ * active - an IRQ could otherwise overwrite stack locals. */
+static uint64_t g_user_pml4;
+
+/* Zero a physical frame through the HHDM. */
+static void zero_frame(uint64_t phys, uint64_t hhdm) {
+  uint8_t *p = (uint8_t *)(hhdm + phys);
+  for (uint64_t i = 0; i < PAGE_SIZE; i++) {
+    p[i] = 0;
+  }
+}
+
+/* Forward declaration: run_program is defined after console_execute. */
+static void run_program(const char *path);
 
 /* ---- Framebuffer console ------------------------------------------------ */
 
@@ -360,6 +379,14 @@ static void console_backspace(void) {
           con_fg, con_bg);
 }
 
+/* Write one character to the framebuffer console and the serial port.
+ * Declared in console.h; used by the syscall dispatcher so output from user
+ * programs shows up on screen as well as over serial. */
+void kputchar(char c) {
+  console_putc(c);
+  serial_putc(c);
+}
+
 #define CON_INPUT_MAX 128
 
 static char input_line[CON_INPUT_MAX];
@@ -414,13 +441,19 @@ static void console_execute(void) {
 
   if (line_equals("help")) {
     console_write("COMMANDS\n");
-    console_write("  HELP   THIS LIST\n");
-    console_write("  CLEAR  CLEAR THE SCREEN\n");
-    console_write("  MEM    SHOW FREE PMM FRAMES\n");
-    console_write("  TICKS  SHOW PIT TICKS\n");
-    console_write("  ECHO   PRINT TEXT\n");
-    console_write("  HALT   STOP THE PROCESSOR\n");
-    console_write("  RUN    RUN THE RING 3 PROGRAM\n");
+    console_write("  HELP        THIS LIST\n");
+    console_write("  CLEAR       CLEAR THE SCREEN\n");
+    console_write("  MEM         SHOW FREE PMM FRAMES\n");
+    console_write("  TICKS       SHOW PIT TICKS\n");
+    console_write("  ECHO        PRINT TEXT\n");
+    console_write("  HALT        STOP THE PROCESSOR\n");
+    console_write("  LS          LIST INITRD FILES\n");
+    console_write("  CAT <PATH>  PRINT AN INITRD FILE\n");
+    console_write("  RUN <PATH>  RUN AN ELF PROGRAM FROM THE INITRD\n");
+    console_write("\nEXAMPLES\n");
+    console_write("  LS\n");
+    console_write("  CAT /HELLO.TXT\n");
+    console_write("  RUN /BIN/HELLO\n");
   } else if (line_equals("clear")) {
     console_clear();
   } else if (line_equals("mem")) {
@@ -436,11 +469,55 @@ static void console_execute(void) {
     console_write("\n");
   } else if (line_equals("halt")) {
     console_halt();
-  } else if (line_equals("run")) {
-user_prog_start = user_hello_start;
-    user_prog_end = user_hello_end;
-    run_user_program(0x400000);
-    console_write("USER: program finished\n");
+  } else if (line_equals("ls")) {
+    uint64_t count = initrd_count();
+    if (count == 0) {
+      console_write("INITRD EMPTY\n");
+    }
+    for (uint64_t i = 0; i < count; i++) {
+      const struct initrd_file *f = initrd_at(i);
+      console_write("/");
+      console_write(f->path);
+      console_write("  ");
+      console_write_hex(f->size);
+      console_write("\n");
+    }
+  } else if (line_starts_with("cat ")) {
+    const char *path = input_line + 4;
+    while (*path == ' ') {
+      path++;
+    }
+    if (*path == '\0') {
+      console_write("USAGE: CAT <PATH>\n");
+    } else {
+      const struct initrd_file *f = initrd_find(path);
+      if (f == NULL) {
+        console_write("NO SUCH FILE: ");
+        console_write(path);
+        console_write("\n");
+      } else {
+        /* Cap the dump so `cat`ting a binary cannot flood the console. */
+        uint64_t limit = f->size > 1024 ? 1024 : f->size;
+        for (uint64_t i = 0; i < limit; i++) {
+          console_putc((char)f->data[i]);
+        }
+        if (limit < f->size) {
+          console_write("\n... TRUNCATED ...\n");
+        } else if (limit == 0 || f->data[limit - 1] != '\n') {
+          console_write("\n");
+        }
+      }
+    }
+  } else if (line_starts_with("run")) {
+    const char *path = input_line + 3;
+    while (*path == ' ') {
+      path++;
+    }
+    if (*path == '\0') {
+      console_write("USAGE: RUN <PATH>  (E.G. RUN /BIN/HELLO)\n");
+    } else {
+      run_program(path);
+    }
   } else {
     console_write("UNKNOWN COMMAND: ");
     console_write(input_line);
@@ -486,63 +563,71 @@ static void console_input_char(char c) {
   }
 }
 
-/* ---- run_user_program -------------------------------------------------- */
+/* ---- run_program -------------------------------------------------------- */
 
-/*
- * Create a user address space, map the user_hello program at 0x400000 and a
- * user stack just below 0x0000800000000000, then enter ring 3 via IRETQ.
- * When the program exits or faults, CR3 is switched back to the kernel
- * PML4, the user address space is destroyed, and this function returns to
- * its caller (the shell).
- */
-void run_user_program(uint64_t entry_rip) {
+/* Load an ELF program from the initrd archive and run it in user mode.
+ *
+ * The initrd was extracted via initrd_init() during kmain() and lives
+ * in memory reachable through HHDM for the kernel's entire lifetime.
+ *
+ * Caller must have captured g_hhdm_offset from the limine responses
+ * before the CR3 switch (see the beginning of kmain()).
+ *
+ * On success this function never returns (the user program takes over).
+ * On failure it prints a serial message and returns to the shell. */
+static void run_program(const char *path) {
   uint64_t before = pmm_free_count();
 
-  /* Create a new address space (shallow-copies the kernel half of the
-   * current PML4). */
-  uint64_t user_pml4 = vmm_create_address_space();
-  if (user_pml4 == 0) {
-    serial_write("USER: failed to create address space\n");
+  /* Find the file in the initrd. */
+  const struct initrd_file *f = initrd_find(path);
+  if (f == NULL) {
+    serial_write("PROG: no such file in initrd: ");
+    serial_write(path);
+    serial_write("\n");
+    console_prompt();
     return;
   }
 
-  /* Map the code page at 0x400000: user, read+execute (not writable). */
-  uint64_t code_frame = pmm_alloc_frame();
-  if (code_frame == 0) {
-    serial_write("USER: out of memory (code)\n");
-    vmm_destroy_address_space(user_pml4);
+  /* Check that it is a valid ELF64 executable. */
+  if (!elf_present(f->data, f->size)) {
+    serial_write("PROG: not a valid ELF64 program\n");
+    console_prompt();
     return;
   }
 
-  /* Copy the user program blob through the HHDM.  The blob is the
-   * contiguous region from user_prog_start to user_prog_end in the
-   * kernel's memory (set by the caller). */
-  uint64_t blob_size = (uint64_t)user_prog_end - (uint64_t)user_prog_start;
-  for (uint64_t i = 0; i < blob_size; i++) {
-    *(volatile uint8_t *)(g_hhdm_offset + code_frame + i) =
-        ((volatile uint8_t *)user_prog_start)[i];
-  }
-
-  if (vmm_map_user_in(user_pml4, 0x400000, code_frame,
-                      PTE_PRESENT | PTE_USER) != VMM_OK) {
-    serial_write("USER: failed to map code page\n");
-    vmm_destroy_address_space(user_pml4);
+  /* Create a user address space (shallow copy of kernel half). */
+  g_user_pml4 = vmm_create_address_space();
+  if (g_user_pml4 == 0) {
+    serial_write("PROG: out of memory creating address space\n");
+    console_prompt();
     return;
   }
 
-  /* Map the user stack just below the user-space limit. */
-  uint64_t stack_top = USER_VMA_LIMIT - PAGE_SIZE;
+  /* Load all PT_LOAD segments of the ELF into the user address space. */
+  uint64_t entry_rip;
+  if (elf_load(g_user_pml4, f->data, f->size, g_hhdm_offset, &entry_rip) != 0) {
+    serial_write("PROG: ELF load failed\n");
+    vmm_destroy_address_space(g_user_pml4);
+    console_prompt();
+    return;
+  }
+
+  /* Map a user stack just below USER_VMA_LIMIT.
+   * The ELF loader maps code at p_vaddr (e.g. 0x400000), separate from stack. */
+  uint64_t stack_top = USER_VMA_LIMIT;
   uint64_t stack_frame = pmm_alloc_frame();
   if (stack_frame == 0) {
-    serial_write("USER: out of memory (stack)\n");
-    vmm_destroy_address_space(user_pml4);
+    serial_write("PROG: out of memory (stack)\n");
+    vmm_destroy_address_space(g_user_pml4);
+    console_prompt();
     return;
   }
-
-  if (vmm_map_user_in(user_pml4, stack_top, stack_frame,
+  zero_frame(stack_frame, g_hhdm_offset);
+  if (vmm_map_user_in(g_user_pml4, stack_top - PAGE_SIZE, stack_frame,
                       PTE_PRESENT | PTE_WRITABLE | PTE_USER) != VMM_OK) {
-    serial_write("USER: failed to map stack\n");
-    vmm_destroy_address_space(user_pml4);
+    serial_write("PROG: failed to map stack\n");
+    vmm_destroy_address_space(g_user_pml4);
+    console_prompt();
     return;
   }
 
@@ -556,21 +641,34 @@ void run_user_program(uint64_t entry_rip) {
   uint64_t kernel_rsp;
   __asm__ volatile("mov %%rsp, %0" : "=r"(kernel_rsp));
 
-  enter_ring3(user_pml4, stack_top, entry_rip, kernel_rsp);
+  /* Clear the user exit status from any prior run. */
+  user_exited = 0;
+  user_exit_code = 0;
 
-  /* Clean up: destroy the address space (frees all user pages). */
-  vmm_destroy_address_space(user_pml4);
-
-  uint64_t after = pmm_free_count();
-  serial_write("USER: free frames after: ");
-  serial_write_hex(after);
+  serial_write("PROG: entering ring 3 at RIP ");
+  serial_write_hex(entry_rip);
   serial_write("\n");
 
+  enter_ring3(g_user_pml4, stack_top, entry_rip, kernel_rsp);
+
+  /* The syscall exit path or a user fault returns here. */
+  vmm_destroy_address_space(g_user_pml4);
+
+  uint64_t after = pmm_free_count();
   if (before == after) {
-    serial_write("USER: no leaked frames\n");
+    serial_write("PROG: no leaked frames\n");
   } else {
-    serial_write("USER: WARNING: frame count changed\n");
+    serial_write("PROG: WARNING frame count changed\n");
   }
+
+  if (user_exited) {
+    serial_write("PROG: exited with code ");
+    serial_write_hex(user_exit_code);
+    serial_write("\n");
+  } else {
+    serial_write("PROG: killed by fault\n");
+  }
+  console_prompt();
 }
 static const char *memmap_type_name(uint64_t type) {
   switch (type) {
@@ -692,6 +790,28 @@ void kmain(void) {
   uint64_t phys_base = exec_addr_request.response->physical_base;
   uint64_t virt_base = exec_addr_request.response->virtual_base;
 
+  /* Read the Limine module response that contains the initrd data. */
+  struct limine_module_response *mod_resp = module_request.response;
+  if (mod_resp != NULL && mod_resp->module_count > 0) {
+    /* The first module is the initrd archive (set by limine.conf).
+     * struct limine_file->address is a physical address; add HHDM. */
+    struct limine_file *mod_file =
+        (struct limine_file *)mod_resp->modules[0];
+    const void *mod_data = (const void *)mod_file->address;
+    initrd_init(mod_data, mod_file->size);
+    serial_write("INITRD: module loaded, ");
+    serial_write_hex(mod_resp->module_count);
+    serial_write(" module(s)\n");
+  } else {
+    initrd_init(NULL, 0);
+    serial_write("INITRD: no module response\n");
+  }
+
+  /* Initialise the initramfs from the Limine module. The initrd data lives
+   * in Limine-allocated memory (physical_base -> executable+modules area).
+   * For now we allocate a temporary structure from the PMM; the real initrd
+   * data will be extracted from the module path that limine.conf points to. */
+
   /* The framebuffer structure lives in Limine-allocated memory that is not
    * part of our new page tables. Copy it into kernel memory (.bss, which we
    * map ourselves) and point fb at the copy so the console keeps working
@@ -711,8 +831,7 @@ void kmain(void) {
 
   /* Build the kernel's own page tables and switch to them. From here on the
    * kernel runs on its own PML4 instead of Limine's. */
-  uint64_t pml4 = vmm_kernel_init(hhdm_offset,
-                                  memmap_request.response,
+  uint64_t pml4 = vmm_kernel_init(hhdm_offset, memmap_request.response,
                                   exec_addr_request.response);
   if (pml4 == 0) {
     serial_write("VMM: kernel PML4 initialization failed\n");
@@ -772,8 +891,7 @@ void kmain(void) {
     serial_write("via virt: ");
     serial_write_hex(*(volatile uint64_t *)v);
     serial_write("\nvia HHDM: ");
-    serial_write_hex(
-        *(volatile uint64_t *)(frame + hhdm_offset));
+    serial_write_hex(*(volatile uint64_t *)(frame + hhdm_offset));
     serial_write("\n");
     vmm_dump(v);
 
@@ -795,8 +913,7 @@ void kmain(void) {
    * virt - virtual_base + physical_base. */
   {
     uint64_t kmain_virt = (uint64_t)&kmain;
-    uint64_t kmain_phys_expected =
-        phys_base + (kmain_virt - virt_base);
+    uint64_t kmain_phys_expected = phys_base + (kmain_virt - virt_base);
     serial_write("kmain virt: ");
     serial_write_hex(kmain_virt);
     serial_write(" expected phys: ");
@@ -940,10 +1057,8 @@ void kmain(void) {
   serial_write("CORTEX_OS: framebuffer console ready\n");
 
 #if USER_SELFTEST
-  serial_write("CORTEX_OS: running user selftest\n");
-  user_prog_start = user_hello_start;
-  user_prog_end = user_hello_end;
-  run_user_program(0x400000);
+  serial_write("CORTEX_OS: running user selftest via initrd ELF loader\n");
+  run_program("/bin/hello");
 #endif
 
   for (;;) {
