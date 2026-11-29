@@ -3,18 +3,21 @@
 ### A small x86-64 higher-half kernel, built from scratch.
 
 **CORTEX_OS** is an educational operating-system kernel written in C and
-x86-64 assembly. It boots through [Limine](https://limine-bootloader.org/),
-runs in the higher half of virtual memory, brings up the core x86-64
-descriptor tables and interrupt hardware, prints diagnostics over a serial
-port, and draws a deliberately brutalist boot screen on the framebuffer before
-switching to a full-screen text console.
+x86-64 assembly. On BIOS it boots through [Limine](https://limine-bootloader.org/);
+on UEFI it boots through our own EFI application in `efi/`. Both paths use the
+Limine boot protocol to hand off to the kernel. The kernel runs in the higher
+half of virtual memory, brings up the core x86-64 descriptor tables and
+interrupt hardware, prints diagnostics over a serial port, draws a deliberately
+brutalist boot screen on the framebuffer, and switches to a full-screen text
+console with a few commands — including running ELF programs from a tar
+initramfs.
 
 It is not a usable general-purpose OS yet. It is a compact, readable base for
 learning how a 64-bit kernel gets from the bootloader to its first running
 subsystems.
 
 > **Status:** early development. The kernel boots via Limine (BIOS) or our
-> own custom EFI loader (UEFI), handles exceptions/IRQs, initializes a frame
+> custom EFI loader (UEFI), handles exceptions/IRQs, initializes a frame
 > bitmap, and runs ELF programs in ring 3 from a tar initramfs. See
 > `README.programs.md` for writing programs. There is still no scheduler,
 > disk filesystem, or general-purpose heap.
@@ -24,28 +27,37 @@ subsystems.
 ##  Features
 
 - **x86-64 higher-half kernel** linked at `0xffffffff80000000`
-- **Limine boot protocol** with explicit base-revision, framebuffer, memory
-  map, and HHDM requests
-- **Hybrid BIOS/UEFI ISO** built by a single `make`
+- **Two boot paths**: Limine for BIOS, a custom UEFI application for EFI,
+  both using the Limine protocol (base revision 5)
+- **Limine requests** for base revision, framebuffer, memory map, HHDM,
+  modules, and executable address
 - **COM1 serial diagnostics** for boot logs, hex values, exceptions, and
   subsystem status
-- **5-entry Global Descriptor Table** with ring 0 and ring 3 code/data
-  descriptors
+- **7-entry Global Descriptor Table** with ring 0 and ring 3 code/data
+  descriptors and a 64-bit TSS (two entries)
 - **256-entry Interrupt Descriptor Table** with assembly stubs for all 32 CPU
   exceptions and 16 legacy IRQs
 - **8259 PIC remapping**, with IRQ0 (PIT timer) and IRQ1 (keyboard) unmasked
 - **PIT timer** configured to the classic ~18.2 Hz rate
 - **Bitmap physical memory manager** with frame allocation, freeing, and
   free-frame accounting
-- **Basic 4-level paging** with `vmm_map()` and `vmm_unmap()` for 4 KiB pages,
-  on-demand page-table allocation, and TLB invalidation
+- **Basic 4-level paging** with `vmm_map()` / `vmm_unmap()` for 4 KiB pages,
+  on-demand page-table allocation, TLB invalidation, and per-process address
+  spaces
+- **SYSCALL/SYSRET user mode**: ring 3 programs, 3 syscalls
+  (`exit`, `putchar`, `write`), a kernel syscall stack, and fault isolation
+  (a faulting program is killed instead of halting the kernel)
+- **ELF64 program loader** that maps `PT_LOAD` segments of `programs/*.c`
+  executables into a user address space
+- **tar initramfs**: a read-only ustar archive passed as a Limine module and
+  parsed in memory, with shell commands to list, print, and run files
 - **Boot splash screen** that displays for about two seconds
 - **Full-screen framebuffer text console** with automatic wrapping and
   scrolling
 - **PS/2 keyboard input** with scancode decoding, shift/caps-lock handling,
   backspace line editing, and an IRQ-fed input queue
 - **Interactive console commands** for `help`, `clear`, `mem`, `ticks`,
-  `echo`, and `halt`
+  `echo`, `halt`, `ls`, `cat`, and `run`
 - **Framebuffer renderer** with 16/24/32-bpp support and an 8x8 bitmap font
 - **Exception panic reporting** over serial, including vector, RIP, and error
   code
@@ -59,17 +71,18 @@ subsystems.
 | Item | Details |
 | --- | --- |
 | Architecture | x86-64 (long mode) |
-| Bootloader | Limine, protocol base revision 5 |
+| Bootloader | Limine (BIOS) or built-in `efi/` bootloader (UEFI), Limine protocol base revision 5 |
 | Kernel location | Higher half, `0xffffffff80000000` |
 | Build output | `build/cortex.iso` (BIOS + UEFI hybrid) |
 | Serial console | COM1, `0x3F8`, 38400 baud, 8N1 |
-| Memory model | Limine HHDM + bitmap PMM + 4-level page tables |
-| Virtual memory | `vmm_map()` / `vmm_unmap()` for aligned 4 KiB pages |
+| Memory model | Bootloader-provided HHDM + bitmap PMM + 4-level page tables |
+| Virtual memory | `vmm_map()` / `vmm_unmap()` for 4 KiB pages, per-process PML4s, ELF loading |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
 | Keyboard | PS/2 scancode set 1 via IRQ1, 128-byte input queue |
 | Boot screen | ~2 seconds, then full-screen framebuffer console |
-| Framebuffer | Limine framebuffer, 16/24/32 bpp |
+| Framebuffer | Bootloader framebuffer, 16/24/32 bpp |
+| Initramfs | ustar archive (`initrd.tar`) with ELF programs under `bin/` |
 | License | MIT |
 
 ------------------------------------------------------------------------
@@ -85,12 +98,14 @@ Required:
 - `ld`
 - `make`
 - `xorriso`
+- `mtools` (`mformat`, `mmd`, `mcopy` — used to build the FAT EFI system partition)
+- `tar` and `truncate` (coreutils)
 - The Limine binaries already vendored in `limine/`
 
 For running:
 
 - `qemu-system-x86_64` for the BIOS boot
-- OVMF firmware for the optional UEFI boot
+- OVMF firmware for the UEFI boot
 
 Optional, for debugging:
 
@@ -102,19 +117,19 @@ Optional, for debugging:
 Debian / Ubuntu:
 
 ```bash
-sudo apt install build-essential xorriso qemu-system-x86 ovmf gdb
+sudo apt install build-essential xorriso mtools qemu-system-x86 ovmf gdb
 ```
 
 Arch Linux:
 
 ```bash
-sudo pacman -S base-devel xorriso qemu-system-x86 edk2-ovmf gdb
+sudo pacman -S base-devel xorriso mtools qemu-system-x86 edk2-ovmf gdb
 ```
 
 Fedora:
 
 ```bash
-sudo dnf install gcc make xorriso qemu-system-x86 edk2-ovmf gdb
+sudo dnf install gcc make xorriso mtools qemu-system-x86 edk2-ovmf gdb
 ```
 
 > The Limine source, BIOS stages, and EFI binaries are included in this
@@ -137,25 +152,32 @@ The build produces:
 
 ```text
 build/
-├── cortex.iso      # bootable hybrid BIOS/UEFI ISO
-├── kernel.elf      # ELF64 kernel with symbols
-└── *.o             # object files
+├── cortex.iso          # bootable hybrid BIOS/UEFI ISO
+├── kernel.elf          # ELF64 kernel with symbols
+├── BOOTX64.EFI         # custom UEFI bootloader (PE32+)
+├── esp.img             # FAT image with the bootloader, kernel and initrd
+├── programs/           # compiled user programs (ELF64)
+├── initrd_stage/       # staging tree for the initramfs
+└── *.o                 # object files
+
+initrd.tar              # generated at the repository root, packed into the ISO
 ```
 
-Boot it in QEMU with the BIOS firmware:
+Boot it in QEMU with the BIOS firmware (Limine):
 
 ```bash
 make run
 ```
 
-Or boot it through UEFI/OVMF:
+Or boot it through UEFI/OVMF (custom EFI loader):
 
 ```bash
 make run-uefi
 ```
 
 QEMU is configured with `-serial stdio`, so the kernel log appears directly in
-your terminal.
+your terminal. For a headless UEFI smoke test, `make test-uefi` runs OVMF with
+`-display none` and stops after a timeout.
 
 To run without opening a graphical window:
 
@@ -179,7 +201,9 @@ Stop QEMU with `Ctrl+C`.
 The first screen is a red-on-black CORTEX_OS boot graphic: a chunky wordmark,
 a barcode strip, corner brackets, and CRT scanlines.
 
-After roughly two seconds, the screen clears and becomes the system console:
+After roughly two seconds, the screen clears and becomes the system console.
+A small ELF program from the initrd also runs automatically at boot as a
+selftest, so its output appears on the serial console.
 
 ```text
 CORTEX_OS // SYSTEM CONSOLE
@@ -204,28 +228,45 @@ TYPE HELP FOR COMMANDS.
 
 > help
 COMMANDS
-  HELP   THIS LIST
-  CLEAR  CLEAR THE SCREEN
-  MEM    SHOW FREE PMM FRAMES
-  TICKS  SHOW PIT TICKS
-  ECHO   PRINT TEXT
-  HALT   STOP THE PROCESSOR
+  HELP        THIS LIST
+  CLEAR       CLEAR THE SCREEN
+  MEM         SHOW FREE PMM FRAMES
+  TICKS       SHOW PIT TICKS
+  ECHO        PRINT TEXT
+  HALT        STOP THE PROCESSOR
+  LS          LIST INITRD FILES
+  CAT <PATH>  PRINT AN INITRD FILE
+  RUN <PATH>  RUN AN ELF PROGRAM FROM THE INITRD
+
+EXAMPLES
+  LS
+  CAT /HELLO.TXT
+  RUN /BIN/HELLO
 ```
 
 Type in the console with the keyboard. `Backspace` edits the current line,
 `Enter` runs the command, and the prompt returns after each command. Command
-names are case-insensitive.
+names are case-insensitive (paths passed to `cat` and `run` are not).
 
-The serial console reports the same boot progress and ends with:
+The serial console reports boot progress and the user-program selftest,
+ending with something like:
 
 ```text
 CORTEX_OS: boot screen ready
 CORTEX_OS: timer IRQ active
 CORTEX_OS: framebuffer console ready
+CORTEX_OS: running user selftest via initrd ELF loader
+PROG: entering ring 3 at RIP 0x0000000000400000
+Hello from a cortex_os userspace program!
+This ELF was loaded from the initrd by the kernel.
+1 + 2 = 3
+USER: exit syscall (code 0x0000000000000000)
+PROG: no leaked frames
+PROG: exited with code 0x0000000000000000
 ```
 
-Exact addresses, memory sizes, and frame counts depend on the QEMU memory size
-and the Limine version. If the timer line says
+Exact addresses, memory sizes, frame counts, and entry RIPs depend on the QEMU
+memory size and the bootloader. If the timer line says
 `warning: no timer IRQ observed`, the interrupt path is not working and the
 boot screen falls back to a bounded busy-wait before showing the console.
 
@@ -234,33 +275,41 @@ boot screen falls back to a bounded busy-wait before showing the console.
 ##  How it boots
 
 ```text
-BIOS / UEFI
-    │
-    ▼
-Limine
-    │  loads the ELF, builds the memory map, sets up the HHDM
-    ▼
-kmain()
-    │
-    ├── serial_init()             COM1 diagnostics
-    ├── gdt_init()                kernel/user descriptors
-    ├── keyboard_init()           IRQ1 scancode queue
-    ├── idt_init()                exceptions, PIC remap, IRQs
-    ├── dump_memmap()              Limine memory map over serial
-    ├── pmm_init()                 frame bitmap
-    ├── vmm_init()                 HHDM offset for page-table access
-    ├── PIT channel 0 setup
-    ├── framebuffer boot screen
-    ├── wait ~2 seconds (36 PIT ticks)
-    ├── clear screen and initialize console
-    ├── print boot status and prompt
-    └── loop: drain keyboard queue, then hlt
+BIOS                    UEFI
+  │                       │
+  ▼                       ▼
+Limine            efi/BOOTX64.EFI
+  │                       │  reads \kernel.elf + \initrd.tar from the ESP,
+  │                       │  loads the ELF, builds page tables, fills the
+  │                       │  Limine responses, ExitBootServices
+  └──────────┬────────────┘
+             ▼
+           kmain()
+             │
+             ├── serial_init()             COM1 diagnostics
+             ├── gdt_init()                kernel/user descriptors, TSS
+             ├── keyboard_init()           IRQ1 scancode queue
+             ├── idt_init()                exceptions, PIC remap, IRQs
+             ├── dump_memmap()             memory map over serial
+             ├── pmm_init()                frame bitmap
+             ├── initrd_init()             parse initrd.tar from the module
+             ├── framebuffer copy          console survives the CR3 switch
+             ├── vmm_kernel_init()         kernel page tables + CR3 switch
+             ├── syscall_init()            SYSCALL MSRs
+             ├── PIT channel 0 setup
+             ├── framebuffer boot screen
+             ├── wait ~2 seconds (36 PIT ticks)
+             ├── clear screen, initialize console, print status
+             ├── run /bin/hello from the initrd (user-mode selftest)
+             └── loop: drain keyboard/serial input, then hlt
 ```
 
-The kernel is linked as a higher-half ELF. Limine enters `kmain`, and all
-kernel code and data use the `0xffffffff80000000` virtual base. Limine also
-maps physical memory at a higher-half direct map (HHDM) offset so the kernel
-can access the memory map and its own bitmap by physical address.
+The kernel is linked as a higher-half ELF at `0xffffffff80000000`. Whichever
+bootloader is used, it loads the kernel's segments, reports the memory map,
+framebuffer, HHDM offset, executable address, and the initrd module through
+Limine protocol responses, and enters `kmain`. The kernel then builds its own
+page tables and switches CR3, keeping the HHDM so the initrd, framebuffer, and
+response structures stay reachable.
 
 ------------------------------------------------------------------------
 
@@ -268,31 +317,52 @@ can access the memory map and its own bitmap by physical address.
 
 ```text
 cortex_os/
-├── Makefile                 # build, ISO, and QEMU targets
+├── Makefile                 # build, ISO, programs, and QEMU targets
 ├── linker.ld                # higher-half ELF layout and Limine request section
-├── limine.conf              # Limine boot entry
+├── limine.conf              # Limine boot entry (BIOS)
+├── initrd.tar               # generated ustar archive (kernel + programs)
+├── initrd/                  # files packed into the initrd
+│   └── hello.txt, second.txt
 ├── README.md                # this file
+├── README.programs.md       # guide to writing user programs
 ├── documentation.md         # detailed technical documentation
 ├── LICENSE                  # MIT license
 ├── kernel/
-│   ├── main.c               # kmain, Limine requests, framebuffer, console
+│   ├── main.c               # kmain, Limine requests, console, shell, run_program
 │   ├── serial.c/.h          # COM1 serial driver
 │   ├── io.h                 # port I/O helpers
-│   ├── gdt.c/.h             # Global Descriptor Table
+│   ├── gdt.c/.h             # Global Descriptor Table and TSS
 │   ├── idt.c/.h             # IDT, exceptions, PIC, timer tick counter
-│   ├── keyboard.c/.h        # PS/2 scancode decoding and input queue
 │   ├── interrupts.S         # GDT/IDT loaders and interrupt stubs
+│   ├── keyboard.c/.h        # PS/2 scancode decoding and input queue
 │   ├── pmm.c/.h             # bitmap physical memory manager
-│   ├── vmm.c/.h             # 4-level page-table walking and mapping
+│   ├── vmm.c/.h             # page-table walking, mapping, address spaces
+│   ├── syscall.c/.h         # syscall dispatcher and MSR setup
+│   ├── syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
+│   ├── elf.c/.h             # ELF64 program loader
+│   ├── initrd.c/.h          # ustar initramfs parser
+│   ├── console.h            # kputchar declaration
+│   ├── user_hello.S         # legacy raw-blob ring-3 test program
+│   ├── user_badread.S       # legacy raw-blob fault test program
 │   ├── limine.h             # vendored Limine protocol header
 │   └── font8x8.h            # public-domain 8x8 bitmap font
+├── efi/
+│   ├── main.c               # custom UEFI bootloader
+│   └── uefi.h               # minimal UEFI types and protocols
+├── programs/
+│   ├── crt0.S               # user program entry point
+│   ├── linker.ld            # user program ELF layout (0x400000)
+│   ├── hello.c              # example program
+│   └── lib/sys.h            # syscall wrappers
 ├── limine/                  # vendored Limine binaries and source
 ├── old/                     # original 16-bit real-mode experiments
 └── build/                   # generated output (ignored by git)
 ```
 
 The `old/` directory contains the first real-mode boot-sector experiments. It
-is kept for history and is not part of the current build.
+is kept for history and is not part of the current build. The raw-blob test
+programs in `kernel/user_*.S` are likewise kept for reference; normal programs
+are built from `programs/`.
 
 ------------------------------------------------------------------------
 
@@ -305,16 +375,16 @@ The physical memory manager (PMM) uses one bit per 4 KiB frame:
 
 `pmm_init()` performs the following steps:
 
-1. Find the highest usable physical address reported by Limine.
+1. Find the highest usable physical address reported by the bootloader.
 2. Calculate the frame count and bitmap size.
 3. Reserve space for the bitmap in the first usable region at or above 1 MiB.
 4. Mark every frame as used.
-5. Clear the bits for frames inside Limine's `USABLE` regions.
+5. Clear the bits for frames inside the bootloader's `USABLE` regions.
 6. Re-reserve the frames occupied by the bitmap itself.
 7. Reserve physical frame 0.
 8. Count the remaining free frames.
 
-The PMM now exposes:
+The PMM exposes:
 
 ```c
 uint64_t pmm_alloc_frame(void);
@@ -324,7 +394,8 @@ uint64_t pmm_free_count(void);
 
 Allocation scans for the first free frame, marks it used, and returns its
 physical address. Freeing validates alignment and bounds, rejects double
-frees, then clears the bitmap bit.
+frees, then clears the bitmap bit. The ELF loader and user-program runner
+allocate frames from here and return them when a program exits or faults.
 
 See [documentation.md](documentation.md#9-physical-memory-manager) for the full
 algorithm and bitmap layout.
@@ -333,10 +404,13 @@ algorithm and bitmap layout.
 
 ##  Documentation
 
-For the complete technical reference — boot handoff, linker layout, GDT/IDT
-details, interrupt stack frames, PIC/PIT programming, PMM internals,
-framebuffer console, build flags, debugging, and known limitations — see
-**[documentation.md](documentation.md)**.
+- **[README.programs.md](README.programs.md)** — writing and adding user
+  programs, plus the syscall ABI.
+- **[documentation.md](documentation.md)** — complete technical reference:
+  boot handoff, linker layout, GDT/IDT details, interrupt stack frames,
+  PIC/PIT programming, PMM internals, framebuffer console, build flags,
+  debugging, and known limitations. (Some of the older sections predate the
+  EFI loader and userspace work.)
 
 ------------------------------------------------------------------------
 
@@ -346,11 +420,10 @@ This is an early kernel, so several important pieces are intentionally
 missing:
 
 - Only basic 4 KiB page mapping and unmapping; empty page tables are not
-  reclaimed, huge pages are not split, and there are no per-process address
-  spaces
+  reclaimed, huge pages are not split, and protection changes are limited
 - No kernel heap or `malloc`
-- Minimal user mode: one program at a time, fixed stack, no scheduler
-- No scheduler or multitasking
+- Minimal user mode: one program at a time, a fixed single-page stack, no
+  arguments/environment, and no scheduler — per-process PML4s do exist
 - No disk filesystem: the initramfs is a read-only tar archive in memory
 - No ACPI, APIC, SMP, or multicore support
 - No networking
@@ -364,7 +437,7 @@ missing:
 ##  Roadmap
 
 - [x] 16-bit real-mode boot experiment
-- [x] Higher-half kernel booted by Limine
+- [x] Higher-half kernel booted by Limine (BIOS) and a custom loader (UEFI)
 - [x] GDT and IDT setup
 - [x] Exception and IRQ handling
 - [x] Serial console
@@ -374,11 +447,13 @@ missing:
 - [x] Framebuffer text console with wrapping and scrolling
 - [x] Interactive keyboard input and basic console commands
 - [x] Basic 4-level page-table mapping and unmapping
+- [x] User mode and syscalls
+- [x] ELF64 program loader
+- [x] tar initramfs (in-memory)
+- [x] Custom UEFI bootloader
 - [ ] Empty page-table reclamation, protection changes, and huge-page handling
 - [ ] Kernel heap
 - [ ] Timer and scheduler
-- [x] User mode and syscalls
-- [x] tar initramfs (in-memory)
 - [ ] Disk filesystem and block drivers
 - [ ] Automated boot tests
 
