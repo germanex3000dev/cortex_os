@@ -21,7 +21,7 @@ subsystems.
 
 ------------------------------------------------------------------------
 
-## ✦ Features
+##  Features
 
 - **x86-64 higher-half kernel** linked at `0xffffffff80000000`
 - **Limine boot protocol** with explicit base-revision, framebuffer, memory
@@ -54,7 +54,7 @@ subsystems.
 
 ------------------------------------------------------------------------
 
-## ✦ At a glance
+##  At a glance
 
 | Item | Details |
 | --- | --- |
@@ -74,7 +74,7 @@ subsystems.
 
 ------------------------------------------------------------------------
 
-## ✦ Requirements
+##  Requirements
 
 CORTEX_OS is built on Linux for x86-64. The host compiler and linker are used
 directly; no cross-compiler is required.
@@ -123,7 +123,7 @@ sudo dnf install gcc make xorriso qemu-system-x86 edk2-ovmf gdb
 
 ------------------------------------------------------------------------
 
-## ✦ Quick start
+##  Quick start
 
 Clone the repository and build the image:
 
@@ -174,7 +174,7 @@ Stop QEMU with `Ctrl+C`.
 
 ------------------------------------------------------------------------
 
-## ✦ What you should see
+##  What you should see
 
 The first screen is a red-on-black CORTEX_OS boot graphic: a chunky wordmark,
 a barcode strip, corner brackets, and CRT scanlines.
