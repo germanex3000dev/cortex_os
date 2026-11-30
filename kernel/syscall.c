@@ -3,14 +3,16 @@
 #include "idt.h"
 #include "io.h"
 #include "pmm.h"
+#include "process.h"
 #include "serial.h"
 #include "syscall.h"
 #include "vmm.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/* Defined in syscall.S */
+/* Defined in syscall_stubs.S */
 extern void syscall_entry(void);
 
 /* Current kernel PML4 physical address, set by main.c. */
@@ -38,6 +40,14 @@ volatile uint64_t user_exit_code = 0;
 
 /* SFMASK: clear IF, DF, TF when entering kernel via SYSCALL. */
 #define SFMASK_VALUE 0x700ULL
+
+#define USER_PATH_MAX 256
+#define SYS_SCRATCH_SIZE 512
+
+/* Scratch buffers.  Syscalls run with IF=0 and there is only one process,
+ * so no locking is needed. */
+static char sys_path[USER_PATH_MAX];
+static uint8_t sys_scratch[SYS_SCRATCH_SIZE];
 
 static uint64_t rdmsr(uint32_t msr) {
   uint32_t low;
@@ -83,12 +93,81 @@ void syscall_init(void) {
   serial_write(")\n");
 }
 
-/* ---- syscall_dispatch ------------------------------------------------- */
+/* ---- user pointer checks ------------------------------------------------ */
+
+/* Validate a whole user buffer by walking the current (user) page tables.
+ * Every page must be present and marked USER; for writes it must also be
+ * writable.  With SMAP disabled, dereferencing the address afterwards is
+ * safe. */
+static int user_range_ok(uint64_t vaddr, uint64_t len, bool for_write) {
+  if (len == 0) {
+    return 0;
+  }
+  if (vaddr >= USER_VMA_LIMIT || len > USER_VMA_LIMIT ||
+      vaddr + len < vaddr || vaddr + len > USER_VMA_LIMIT) {
+    return -1;
+  }
+
+  uint64_t first = vaddr & ~(PAGE_SIZE - 1);
+  uint64_t last = (vaddr + len - 1) & ~(PAGE_SIZE - 1);
+  for (uint64_t page = first;; page += PAGE_SIZE) {
+    uint64_t phys;
+    uint64_t flags;
+    if (vmm_translate(page, &phys, &flags) != VMM_OK ||
+        (flags & PTE_USER) == 0 || (for_write && (flags & PTE_WRITABLE) == 0)) {
+      return -1;
+    }
+    if (page == last) {
+      break;
+    }
+  }
+  return 0;
+}
+
+static int copy_from_user(void *dst, uint64_t user_src, uint64_t len) {
+  if (user_range_ok(user_src, len, false) != 0) {
+    return -1;
+  }
+  uint8_t *d = (uint8_t *)dst;
+  const uint8_t *s = (const uint8_t *)user_src;
+  for (uint64_t i = 0; i < len; i++) {
+    d[i] = s[i];
+  }
+  return 0;
+}
+
+static int copy_to_user(uint64_t user_dst, const void *src, uint64_t len) {
+  if (user_range_ok(user_dst, len, true) != 0) {
+    return -1;
+  }
+  uint8_t *d = (uint8_t *)user_dst;
+  const uint8_t *s = (const uint8_t *)src;
+  for (uint64_t i = 0; i < len; i++) {
+    d[i] = s[i];
+  }
+  return 0;
+}
+
+/* Copy a NUL-terminated string from user space into sys_path. */
+static int user_path(uint64_t uaddr) {
+  for (uint64_t i = 0; i < USER_PATH_MAX; i++) {
+    uint8_t c;
+    if (copy_from_user(&c, uaddr + i, 1) != 0) {
+      return -1;
+    }
+    sys_path[i] = (char)c;
+    if (c == 0) {
+      return 0;
+    }
+  }
+  return -1; /* path too long */
+}
+
+/* ---- syscall_dispatch --------------------------------------------------- */
 
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
                           uint64_t arg3, uint64_t arg4) {
-  (void)arg3; /* reserved */
-  (void)arg4; /* reserved */
+  (void)arg4; /* reserved for future 5-argument syscalls */
   switch (num) {
   case SYSCALL_EXIT:
     serial_write("USER: exit syscall (code ");
@@ -96,6 +175,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     serial_write(")\n");
     user_exit_code = arg1;
     user_exited = 1;
+    g_process.exit_code = arg1;
+    g_process.exited = 1;
     return SYSCALL_RESULT_EXIT;
 
   case SYSCALL_WRITE:
@@ -104,28 +185,82 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
 
   case SYSCALL_WRITE2: {
     /* write(buf, len): validate the user pointer by walking the *current*
-     * page tables (we run on the user's CR3), then print byte by byte.
-     * The walk guarantees each page is present and user-accessible, so the
-     * dereference below cannot fault. */
-    uint64_t len = arg2;
-    if (arg1 >= USER_VMA_LIMIT || len > USER_VMA_LIMIT ||
-        arg1 + len < arg1 || arg1 + len > USER_VMA_LIMIT) {
-      serial_write("USER: write2 bad pointer\n");
+     * page tables (we run on the user's CR3), then print byte by byte. */
+    if (arg1 >= USER_VMA_LIMIT || arg2 > USER_VMA_LIMIT ||
+        arg1 + arg2 < arg1 || arg1 + arg2 > USER_VMA_LIMIT) {
+      serial_write("USER: write bad pointer\n");
       return (uint64_t)-1;
     }
-
     const char *buf = (const char *)arg1;
-    for (uint64_t i = 0; i < len; i++) {
+    for (uint64_t i = 0; i < arg2; i++) {
       uint64_t phys;
       uint64_t flags;
       if (vmm_translate((uint64_t)(buf + i), &phys, &flags) != VMM_OK ||
           (flags & PTE_USER) == 0) {
-        serial_write("USER: write2 unmapped page\n");
+        serial_write("USER: write unmapped page\n");
         return (uint64_t)-1;
       }
       kputchar(buf[i]);
     }
-    return len;
+    return arg2;
+  }
+
+  case SYSCALL_OPEN: {
+    /* open(path): returns a small integer fd, or -1. */
+    if (user_path(arg1) != 0) {
+      return (uint64_t)-1;
+    }
+    return (uint64_t)(int64_t)process_open(sys_path);
+  }
+
+  case SYSCALL_READ: {
+    /* read(fd, buf, len): bytes read, or -1. */
+    int fd = (int)arg1;
+    if (fd < 0 || fd >= PROC_MAX_FDS || arg3 > SYS_SCRATCH_SIZE ||
+        user_range_ok(arg2, arg3, true) != 0) {
+      return (uint64_t)-1;
+    }
+    long n = process_read(fd, sys_scratch, arg3);
+    if (n < 0) {
+      return (uint64_t)-1;
+    }
+    if (n > 0 && copy_to_user(arg2, sys_scratch, (uint64_t)n) != 0) {
+      return (uint64_t)-1;
+    }
+    return (uint64_t)n;
+  }
+
+  case SYSCALL_CLOSE: {
+    int fd = (int)arg1;
+    return (uint64_t)(int64_t)process_close(fd);
+  }
+
+  case SYSCALL_LIST: {
+    /* list(index, buf, len): copy the next initrd path into buf. */
+    if (arg3 == 0 || arg3 > SYS_SCRATCH_SIZE ||
+        user_range_ok(arg2, arg3, true) != 0) {
+      return (uint64_t)-1;
+    }
+    int n = process_list(arg1, (char *)sys_scratch, arg3);
+    if (n < 0) {
+      return (uint64_t)-1;
+    }
+    if (copy_to_user(arg2, sys_scratch, (uint64_t)n + 1) != 0) {
+      return (uint64_t)-1;
+    }
+    return (uint64_t)n;
+  }
+
+  case SYSCALL_STAT: {
+    /* stat(path, size_out): 0 on success, -1 otherwise. */
+    uint64_t size = 0;
+    if (user_path(arg1) != 0 || process_stat(sys_path, &size) != 0) {
+      return (uint64_t)-1;
+    }
+    if (copy_to_user(arg2, &size, sizeof(size)) != 0) {
+      return (uint64_t)-1;
+    }
+    return 0;
   }
 
   default:
@@ -135,5 +270,3 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     return (uint64_t)-1;
   }
 }
-
-/* ---- syscall_dispatch ------------------------------------------------- */

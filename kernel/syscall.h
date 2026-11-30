@@ -9,6 +9,15 @@
 #define SYSCALL_EXIT    0
 #define SYSCALL_WRITE   1
 #define SYSCALL_WRITE2  2
+#define SYSCALL_OPEN    3
+#define SYSCALL_READ    4
+#define SYSCALL_CLOSE   5
+#define SYSCALL_LIST    6
+#define SYSCALL_STAT    7
+
+/* Dispatched from syscall_stubs.S: num in RDI, args in RSI/RDX/RCX/R8. */
+uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
+                          uint64_t arg3, uint64_t arg4);
 
 /* Special return value from syscall_dispatch: do not return to user mode,
  * instead clean up the user address space and return to the kernel caller

@@ -10,9 +10,14 @@
 
 #include <stdint.h>
 
-#define SYS_EXIT  0  /* void sys_exit(uint64_t code) */
-#define SYS_PUTCHAR 1 /* void sys_putchar(char c) - writes one char        */
-#define SYS_WRITE 2  /* long sys_write(const char *buf, uint64_t len)     */
+#define SYS_EXIT    0  /* void sys_exit(uint64_t code)                    */
+#define SYS_PUTCHAR 1  /* void sys_putchar(char c)                         */
+#define SYS_WRITE   2  /* long sys_write(const char *buf, uint64_t len)    */
+#define SYS_OPEN    3  /* int sys_open(const char *path)                   */
+#define SYS_READ    4  /* long sys_read(int fd, void *buf, uint64_t len)   */
+#define SYS_CLOSE   5  /* int sys_close(int fd)                            */
+#define SYS_LIST    6  /* int sys_list(uint64_t i, char *buf, uint64_t len)*/
+#define SYS_STAT    7  /* int sys_stat(const char *path, uint64_t *size)   */
 
 static inline void sys_exit(uint64_t code) {
   __asm__ volatile("syscall"
@@ -38,6 +43,51 @@ static inline long sys_write(const char *buf, uint64_t len) {
                    : "a"((uint64_t)SYS_WRITE), "D"(buf), "S"(len)
                    : "rcx", "r11", "memory");
   return ret;
+}
+
+static inline int sys_open(const char *path) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_OPEN), "D"(path)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
+}
+
+static inline long sys_read(int fd, void *buf, uint64_t len) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_READ), "D"((long)fd), "S"(buf), "d"(len)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+static inline int sys_close(int fd) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_CLOSE), "D"((long)fd)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
+}
+
+static inline int sys_list(uint64_t index, char *buf, uint64_t len) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_LIST), "D"(index), "S"(buf), "d"(len)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
+}
+
+static inline int sys_stat(const char *path, uint64_t *size_out) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_STAT), "D"(path), "S"(size_out)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
 }
 
 static inline uint64_t sys_strlen(const char *s) {

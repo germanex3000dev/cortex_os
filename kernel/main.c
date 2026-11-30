@@ -6,8 +6,10 @@
 #include "initrd.h"
 #include "io.h"
 #include "keyboard.h"
+#include "kmalloc.h"
 #include "limine.h"
 #include "pmm.h"
+#include "process.h"
 #include "serial.h"
 #include "syscall.h"
 #include "vmm.h"
@@ -98,7 +100,7 @@ static void zero_frame(uint64_t phys, uint64_t hhdm) {
 }
 
 /* Forward declaration: run_program is defined after console_execute. */
-static void run_program(const char *path);
+static void run_program(int argc, char **argv);
 
 /* ---- Framebuffer console ------------------------------------------------ */
 
@@ -454,6 +456,7 @@ static void console_execute(void) {
     console_write("  LS\n");
     console_write("  CAT /HELLO.TXT\n");
     console_write("  RUN /BIN/HELLO\n");
+    console_write("  RUN /BIN/CAT /HELLO.TXT\n");
   } else if (line_equals("clear")) {
     console_clear();
   } else if (line_equals("mem")) {
@@ -509,14 +512,32 @@ static void console_execute(void) {
       }
     }
   } else if (line_starts_with("run")) {
-    const char *path = input_line + 3;
-    while (*path == ' ') {
-      path++;
+    /* Split the rest of the line into argv.  command names were made
+     * lowercase by ascii_lower(), but path arguments must keep their case,
+     * so parse from the unmodified input_line. */
+    char *argv[16];
+    int argc = 0;
+    char *p = input_line + 3;
+    while (*p == ' ') {
+      p++;
     }
-    if (*path == '\0') {
-      console_write("USAGE: RUN <PATH>  (E.G. RUN /BIN/HELLO)\n");
+    while (*p != '\0' && argc < 15) {
+      argv[argc++] = p;
+      while (*p != '\0' && *p != ' ') {
+        p++;
+      }
+      if (*p != '\0') {
+        *p++ = '\0';
+      }
+      while (*p == ' ') {
+        p++;
+      }
+    }
+    if (argc == 0) {
+      console_write("USAGE: RUN <PATH> [ARGS...]  (E.G. RUN /BIN/HELLO)\n");
     } else {
-      run_program(path);
+      argv[argc] = NULL;
+      run_program(argc, argv);
     }
   } else {
     console_write("UNKNOWN COMMAND: ");
@@ -575,10 +596,52 @@ static void console_input_char(char c) {
  *
  * On success this function never returns (the user program takes over).
  * On failure it prints a serial message and returns to the shell. */
-static void run_program(const char *path) {
-  uint64_t before = pmm_free_count();
+/* Write `len` bytes into a user address space through the HHDM.  Used to
+ * build the initial stack image (argc/argv/envp) before entering ring 3. */
+static void write_user_memory(uint64_t pml4, uint64_t virt, const void *src,
+                              uint64_t len, uint64_t hhdm) {
+  const uint8_t *s = (const uint8_t *)src;
+  uint64_t done = 0;
+  while (done < len) {
+    uint64_t v = virt + done;
+    uint64_t page = v & ~(PAGE_SIZE - 1);
+    uint64_t phys;
+    uint64_t flags;
+    if (vmm_translate_in(pml4, page, &phys, &flags) != VMM_OK) {
+      break;
+    }
+    uint64_t in_page = v - page;
+    uint64_t n = PAGE_SIZE - in_page;
+    if (n > len - done) {
+      n = len - done;
+    }
+    uint8_t *dst = (uint8_t *)(hhdm + phys + in_page);
+    for (uint64_t i = 0; i < n; i++) {
+      dst[i] = s[done + i];
+    }
+    done += n;
+  }
+}
 
-  /* Find the file in the initrd. */
+static uint64_t cstr_len(const char *s) {
+  uint64_t n = 0;
+  while (s[n] != '\0') {
+    n++;
+  }
+  return n;
+}
+
+/* Number of pages reserved for each user program's stack. */
+#define PROG_STACK_PAGES 16
+
+/* Load an ELF program from the initrd and run it in user mode with argc/argv.
+ * The stack image is laid out as:
+ *   [argc][argv[0..argc-1]][NULL][envp NULL][strings...]
+ * with RSP pointing at argc on entry, as expected by programs/crt0.S. */
+static void run_program(int argc, char **argv) {
+  uint64_t before = pmm_free_count();
+  const char *path = argv[0];
+
   const struct initrd_file *f = initrd_find(path);
   if (f == NULL) {
     serial_write("PROG: no such file in initrd: ");
@@ -587,23 +650,20 @@ static void run_program(const char *path) {
     console_prompt();
     return;
   }
-
-  /* Check that it is a valid ELF64 executable. */
   if (!elf_present(f->data, f->size)) {
     serial_write("PROG: not a valid ELF64 program\n");
     console_prompt();
     return;
   }
 
-  /* Create a user address space (shallow copy of kernel half). */
   g_user_pml4 = vmm_create_address_space();
   if (g_user_pml4 == 0) {
     serial_write("PROG: out of memory creating address space\n");
     console_prompt();
     return;
   }
+  process_init(g_user_pml4);
 
-  /* Load all PT_LOAD segments of the ELF into the user address space. */
   uint64_t entry_rip;
   if (elf_load(g_user_pml4, f->data, f->size, g_hhdm_offset, &entry_rip) != 0) {
     serial_write("PROG: ELF load failed\n");
@@ -612,54 +672,90 @@ static void run_program(const char *path) {
     return;
   }
 
-  /* Map a user stack just below USER_VMA_LIMIT.
-   * The ELF loader maps code at p_vaddr (e.g. 0x400000), separate from stack. */
-  uint64_t stack_top = USER_VMA_LIMIT;
-  uint64_t stack_frame = pmm_alloc_frame();
-  if (stack_frame == 0) {
-    serial_write("PROG: out of memory (stack)\n");
-    vmm_destroy_address_space(g_user_pml4);
-    console_prompt();
-    return;
+  /* Map the user stack: 16 zeroed pages just below USER_VMA_LIMIT. */
+  uint64_t stack_bottom = USER_VMA_LIMIT - PROG_STACK_PAGES * PAGE_SIZE;
+  for (uint64_t i = 0; i < PROG_STACK_PAGES; i++) {
+    uint64_t frame = pmm_alloc_frame();
+    if (frame == 0) {
+      serial_write("PROG: out of memory (stack)\n");
+      vmm_destroy_address_space(g_user_pml4);
+      console_prompt();
+      return;
+    }
+    zero_frame(frame, g_hhdm_offset);
+    if (vmm_map_user_in(g_user_pml4, stack_bottom + i * PAGE_SIZE, frame,
+                        PTE_PRESENT | PTE_WRITABLE | PTE_USER) != VMM_OK) {
+      serial_write("PROG: failed to map stack\n");
+      vmm_destroy_address_space(g_user_pml4);
+      console_prompt();
+      return;
+    }
   }
-  zero_frame(stack_frame, g_hhdm_offset);
-  if (vmm_map_user_in(g_user_pml4, stack_top - PAGE_SIZE, stack_frame,
-                      PTE_PRESENT | PTE_WRITABLE | PTE_USER) != VMM_OK) {
-    serial_write("PROG: failed to map stack\n");
+
+  /* Build the argc/argv/envp image in a heap buffer, then copy it to the
+   * top of the user stack. */
+  uint64_t str_bytes = 0;
+  for (int i = 0; i < argc; i++) {
+    str_bytes += cstr_len(argv[i]) + 1;
+  }
+  uint64_t ptr_slots = (uint64_t)argc + 2; /* argv[] + NULL + envp NULL */
+  uint64_t header = 8 + ptr_slots * 8;
+  uint64_t img_size = (header + str_bytes + 15) & ~15ULL;
+  uint8_t *img = kzalloc(img_size);
+  if (img == NULL) {
+    serial_write("PROG: out of memory (argv image)\n");
     vmm_destroy_address_space(g_user_pml4);
     console_prompt();
     return;
   }
 
-  /* Set TSS rsp0 to the kernel stack. */
-  {
-    struct tss *tss = gdt_get_tss();
-    tss->rsp0 = gdt_get_rsp0_top();
+  *(uint64_t *)img = (uint64_t)argc;
+  uint64_t user_rsp = USER_VMA_LIMIT - img_size;
+  uint64_t user_strings = user_rsp + header;
+  uint64_t soff = 0;
+  for (int i = 0; i < argc; i++) {
+    uint64_t len = cstr_len(argv[i]);
+    ((uint64_t *)(img + 8))[i] = user_strings + soff;
+    for (uint64_t j = 0; j < len; j++) {
+      img[header + soff + j] = (uint8_t)argv[i][j];
+    }
+    img[header + soff + len] = 0;
+    soff += len + 1;
   }
+  ((uint64_t *)(img + 8))[argc] = 0;     /* argv[argc] = NULL */
+  ((uint64_t *)(img + 8))[argc + 1] = 0; /* envp[0] = NULL */
 
-  /* Save current RSP for enter_ring3. */
+  write_user_memory(g_user_pml4, user_rsp, img, img_size, g_hhdm_offset);
+  kfree(img);
+
+  /* Set TSS rsp0 to the kernel stack for ring-0 transitions. */
+  struct tss *tss = gdt_get_tss();
+  tss->rsp0 = gdt_get_rsp0_top();
+
   uint64_t kernel_rsp;
   __asm__ volatile("mov %%rsp, %0" : "=r"(kernel_rsp));
 
-  /* Clear the user exit status from any prior run. */
   user_exited = 0;
   user_exit_code = 0;
 
   serial_write("PROG: entering ring 3 at RIP ");
   serial_write_hex(entry_rip);
+  serial_write(" argc ");
+  serial_write_hex((uint64_t)argc);
   serial_write("\n");
 
-  enter_ring3(g_user_pml4, stack_top, entry_rip, kernel_rsp);
+  enter_ring3(g_user_pml4, user_rsp, entry_rip, kernel_rsp);
 
   /* The syscall exit path or a user fault returns here. */
+  process_destroy();
   vmm_destroy_address_space(g_user_pml4);
 
   uint64_t after = pmm_free_count();
-  if (before == after) {
-    serial_write("PROG: no leaked frames\n");
-  } else {
-    serial_write("PROG: WARNING frame count changed\n");
-  }
+  serial_write("PROG: PMM frames free before/after: ");
+  serial_write_hex(before);
+  serial_write("/");
+  serial_write_hex(after);
+  serial_write("\n");
 
   if (user_exited) {
     serial_write("PROG: exited with code ");
@@ -787,6 +883,7 @@ void kmain(void) {
    * HHDM are), so copy the values we need into locals. */
   uint64_t hhdm_offset = hhdm_request.response->offset;
   g_hhdm_offset = hhdm_offset;
+  kmalloc_init(hhdm_offset);
   uint64_t phys_base = exec_addr_request.response->physical_base;
   uint64_t virt_base = exec_addr_request.response->virtual_base;
 
@@ -1058,7 +1155,8 @@ void kmain(void) {
 
 #if USER_SELFTEST
   serial_write("CORTEX_OS: running user selftest via initrd ELF loader\n");
-  run_program("/bin/hello");
+  char *selftest_argv[] = {(char *)"/bin/hello", NULL};
+  run_program(1, selftest_argv);
 #endif
 
   for (;;) {
