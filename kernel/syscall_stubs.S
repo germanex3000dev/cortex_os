@@ -99,6 +99,14 @@ syscall_exit_path:
      * before the user program started. */
     sti
 
+    /* restore callee saved registers pushed by enter_ring3
+     * user program clobbered them. */
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
     ret                          /* pop return address from `call enter_ring3` */
 .size syscall_exit_path, . - syscall_exit_path
 
@@ -114,8 +122,19 @@ syscall_exit_path:
 .global enter_ring3
 .type enter_ring3, @function
 enter_ring3:
-    /* Save the current RSP for return.  When we later `ret`, this pops the
-     * return address pushed by `call enter_ring3`. */
+    /* Preserve the SysV callee-saved registers
+     * so that the the user program is free to clobber them,
+     * and run_program expects them intact */
+    push %rbx
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+
+    /* Save the current RSP for return.
+     * The exit paths pop the registers above,
+     * then `ret` pops the return address from `call enter_ring3` */
     mov %rsp, kernel_rsp_save(%rip)
 
     /* Save the current (kernel) PML4 so we can switch back. */
@@ -156,6 +175,14 @@ user_fault_return:
 
     /* Restore the kernel RSP saved before entering ring 3. */
     mov kernel_rsp_save(%rip), %rsp
+
+    /* Restore the callee saved registers pushed by enter_ring3 */
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
     ret                          /* pop return address from `call enter_ring3` */
 .size user_fault_return, . - user_fault_return
 
