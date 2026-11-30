@@ -570,8 +570,11 @@ EFI_STATUS EFIAPI efi_main(void *ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
   if (gBS->GetMemoryMap(&mm_size, NULL, &key, &desc_size, &desc_ver) !=
       EFI_BUFFER_TOO_SMALL)
     efi_panic("GetMemoryMap size query failed");
-  if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, mm_size + 8192,
-                                  (void **)&g.mmap)))
+  /* The allocation below can grow the map,
+   * so pass the real buffer size, not the size reported by the query. */
+  mm_size += 8192;
+  const UINTN mm_buf_size = mm_size;
+  if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, mm_buf_size, (void **)&g.mmap)))
     efi_panic("memory map buffer OOM");
   if (EFI_ERROR(gBS->GetMemoryMap(&mm_size, g.mmap, &key, &desc_size, &desc_ver)))
     efi_panic("GetMemoryMap failed");
@@ -598,7 +601,7 @@ EFI_STATUS EFIAPI efi_main(void *ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
    * refresh the map immediately before exiting. */
   bool exited = false;
   for (int attempt = 0; attempt < 8; attempt++) {
-    UINTN ebs_size = mm_size + 8192;
+    UINTN ebs_size = mm_buf_size;
     key = 0;
     if (EFI_ERROR(gBS->GetMemoryMap(&ebs_size, g.mmap, &key, &desc_size,
                                     &desc_ver)))
