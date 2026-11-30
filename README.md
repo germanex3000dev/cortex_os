@@ -2,6 +2,8 @@
 
 ### A small x86-64 higher-half kernel, built from scratch.
 
+>This shit is sooooo much pain. I feel like I'm frying my braincells
+
 **CORTEX_OS** is an educational operating-system kernel written in C and
 x86-64 assembly. On BIOS it boots through [Limine](https://limine-bootloader.org/);
 on UEFI it boots through our own EFI application in `efi/`. Both paths use the
@@ -41,12 +43,17 @@ subsystems.
 - **PIT timer** configured to the classic ~18.2 Hz rate
 - **Bitmap physical memory manager** with frame allocation, freeing, and
   free-frame accounting
+- **Tiny kernel heap** (`kmalloc`/`kzalloc`/`kfree`) backed by PMM frames,
+  with a first-fit free list
 - **Basic 4-level paging** with `vmm_map()` / `vmm_unmap()` for 4 KiB pages,
   on-demand page-table allocation, TLB invalidation, and per-process address
   spaces
-- **SYSCALL/SYSRET user mode**: ring 3 programs, 3 syscalls
-  (`exit`, `putchar`, `write`), a kernel syscall stack, and fault isolation
-  (a faulting program is killed instead of halting the kernel)
+- **SYSCALL/SYSRET user mode**: ring 3 programs, 8 syscalls
+  (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`), a
+  kernel syscall stack, and fault isolation (a faulting program is killed
+  instead of halting the kernel)
+- **User programs with arguments**: `argc`/`argv` are placed on the initial
+  user stack; `programs/cat.c` and `programs/ls.c` use the file syscalls
 - **ELF64 program loader** that maps `PT_LOAD` segments of `programs/*.c`
   executables into a user address space
 - **tar initramfs**: a read-only ustar archive passed as a Limine module and
@@ -75,8 +82,9 @@ subsystems.
 | Kernel location | Higher half, `0xffffffff80000000` |
 | Build output | `build/cortex.iso` (BIOS + UEFI hybrid) |
 | Serial console | COM1, `0x3F8`, 38400 baud, 8N1 |
-| Memory model | Bootloader-provided HHDM + bitmap PMM + 4-level page tables |
+| Memory model | Bootloader-provided HHDM + bitmap PMM + tiny kernel heap |
 | Virtual memory | `vmm_map()` / `vmm_unmap()` for 4 KiB pages, per-process PML4s, ELF loading |
+| User ABI | SYSCALL/SYSRET, 8 syscalls, argc/argv, initrd file descriptors |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
 | Keyboard | PS/2 scancode set 1 via IRQ1, 128-byte input queue |
@@ -242,6 +250,7 @@ EXAMPLES
   LS
   CAT /HELLO.TXT
   RUN /BIN/HELLO
+  RUN /BIN/CAT /HELLO.TXT
 ```
 
 Type in the console with the keyboard. `Backspace` edits the current line,
@@ -261,7 +270,7 @@ Hello from a cortex_os userspace program!
 This ELF was loaded from the initrd by the kernel.
 1 + 2 = 3
 USER: exit syscall (code 0x0000000000000000)
-PROG: no leaked frames
+PROG: PMM frames free before/after: 0x.../0x...
 PROG: exited with code 0x0000000000000000
 ```
 
@@ -338,6 +347,8 @@ cortex_os/
 │   ├── pmm.c/.h             # bitmap physical memory manager
 │   ├── vmm.c/.h             # page-table walking, mapping, address spaces
 │   ├── syscall.c/.h         # syscall dispatcher and MSR setup
+│   ├── kmalloc.c/.h         # tiny kernel heap (bump + free list)
+│   ├── process.c/.h         # current process, fd table, initrd file ops
 │   ├── syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
 │   ├── elf.c/.h             # ELF64 program loader
 │   ├── initrd.c/.h          # ustar initramfs parser
@@ -421,9 +432,9 @@ missing:
 
 - Only basic 4 KiB page mapping and unmapping; empty page tables are not
   reclaimed, huge pages are not split, and protection changes are limited
-- No kernel heap or `malloc`
-- Minimal user mode: one program at a time, a fixed single-page stack, no
-  arguments/environment, and no scheduler — per-process PML4s do exist
+- The heap is a simple bump allocator with no coalescing
+- Minimal user mode: one program at a time, a fixed 16-page stack, no
+  environment block, and no scheduler — per-process PML4s and argc/argv do work
 - No disk filesystem: the initramfs is a read-only tar archive in memory
 - No ACPI, APIC, SMP, or multicore support
 - No networking
@@ -452,7 +463,7 @@ missing:
 - [x] tar initramfs (in-memory)
 - [x] Custom UEFI bootloader
 - [ ] Empty page-table reclamation, protection changes, and huge-page handling
-- [ ] Kernel heap
+- [x] Tiny kernel heap
 - [ ] Timer and scheduler
 - [ ] Disk filesystem and block drivers
 - [ ] Automated boot tests
