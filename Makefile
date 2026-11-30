@@ -1,7 +1,8 @@
-CC      := gcc
-LD      := ld
-LIMINE  := limine/limine
-XORRISO := xorriso
+CC          := gcc
+LD          := ld
+XORRISO     := xorriso
+LIMINE      ?= limine/limine
+LIMINE_DATA ?= limine
 
 BUILD   := build
 ISO_DIR := $(BUILD)/iso
@@ -100,7 +101,7 @@ $(ISO): $(KERNEL) limine.conf initrd.tar $(ESP_IMG) | $(BUILD)
 	mkdir -p $(ISO_DIR)/boot/limine $(ISO_DIR)/EFI/BOOT
 	cp $(KERNEL) $(ISO_DIR)/boot/kernel
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
-	cp limine/limine-bios.sys limine/limine-bios-cd.bin $(ISO_DIR)/boot/limine/
+	cp $(LIMINE_DATA)/limine-bios.sys $(LIMINE_DATA)/limine-bios-cd.bin $(ISO_DIR)/boot/limine/
 	# Our custom loader is the UEFIboot image; Limine remains BIOS-only.
 	cp $(ESP_IMG) $(ISO_DIR)/boot/esp.img
 	cp $(EFI_APP) $(ISO_DIR)/EFI/BOOT/BOOTX64.EFI
@@ -118,20 +119,24 @@ $(ISO): $(KERNEL) limine.conf initrd.tar $(ESP_IMG) | $(BUILD)
 run: $(ISO)
 	qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
 
-OVMF_DIR := /usr/share/OVMF
+OVMF_DIR  ?= /usr/share/OVMF
+OVMF_CODE ?= $(OVMF_DIR)/OVMF_CODE_4M.fd
+OVMF_VARS ?= $(OVMF_DIR)/OVMF_VARS_4M.fd
 
 run-uefi: $(ISO)
-	cp $(OVMF_DIR)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS.fd
+	cp $(OVMF_VARS) $(BUILD)/OVMF_VARS.fd
+	chmod u+w $(BUILD)/OVMF_VARS.fd
 	qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d -serial stdio \
-		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
 
 # Headless UEFI smoke test via serial.
 test-uefi: $(ISO)
-	cp $(OVMF_DIR)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS.fd
+	cp $(OVMF_VARS) $(BUILD)/OVMF_VARS.fd
+	chmod u+w $(BUILD)/OVMF_VARS.fd
 	timeout 30 qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d \
 		-display none -serial stdio \
-		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
 
 clean:
