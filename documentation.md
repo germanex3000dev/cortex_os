@@ -101,7 +101,7 @@ Not implemented:
 - Scheduler and multitasking (one program runs at a time)
 - Kernel threads, signals, or IPC
 - A general-purpose heap with coalescing, or `realloc`
-- A disk filesystem and block driver (the initramfs is read-only and in RAM)
+- cellFS — the planned, deliberately simple custom filesystem (the initramfs is read-only and in RAM)
 - ACPI, APIC/IOAPIC, SMP, and multicore support
 - Networking
 - Arrow-key line editing and command history
@@ -793,8 +793,36 @@ API: `initrd_init`, `initrd_find(path)`, `initrd_count`, `initrd_at(index)`.
 ### 12.3 Contents
 
 The default archive holds `hello.txt`, `second.txt`, and compiled programs
-under `bin/`. The archive is read-only from the kernel's perspective; a disk
-filesystem would be needed for writes.
+under `bin/`. The archive is read-only from the kernel's perspective;
+cellFS, the planned custom filesystem, will provide writable files.
+
+### 12.4 cellFS (CELL) — planned design
+
+cellFS (also written CELL) is the project's own from-scratch filesystem for
+CORTEX_OS, chosen instead of ext2/ext4. Its primary design goal is KISS:
+simple, easy to understand, and free of bloat. It is in the **planning phase
+only**, with development currently paused; nothing below is implemented yet.
+
+What is specified:
+
+- **Allocation unit:** a *cell* is 4096 bytes. Storage is managed through an
+  allocation bitmap where each bitmap entry corresponds to one cell (the same
+  bitmap idea the PMM uses for physical frames).
+- **Namespace:** hierarchical, not flat — v1 supports folders/directories.
+- **Names:** maximum 16 bytes.
+- **Folders:** in v1 a folder is limited to a single cell (4096 bytes).
+- **File table entry:** stores the file's length in cells and its exact size
+  in bytes.
+
+Exploratory idea (not a commitment): a "core document" format inspired by
+TempleOS HolyC documents — one simple text file able to embed images, code,
+sound, and similar content.
+
+Deliberately **not specified** (do not assume any of these): on-disk layout
+(such as superblock or bitmap placement), the file table structure beyond the
+two fields above, timestamps, permissions, and any journaling or consistency
+mechanism. There is also no plan for a generic VFS layer; cellFS is meant to
+be used directly.
 
 ---
 
@@ -1267,7 +1295,7 @@ complex build systems, and generated code.
 ### Devices and I/O
 
 - PS/2 scancode set 1 only; extended keys are ignored.
-- No disk, block layer, or persistent filesystem.
+- No cellFS yet — the planned custom simple filesystem — and no persistent storage.
 - No ACPI, APIC/IOAPIC, SMP, or networking.
 - No RTC or wall-clock time.
 
@@ -1295,23 +1323,38 @@ Near-term:
 - [x] ELF64 program loader and per-process address spaces
 - [x] User mode, syscalls, and initrd file access
 - [x] Custom UEFI bootloader
-- [ ] PMM statistics/assertions and better heap coalescing
+- [ ] Empty-page-table reclamation and protection-change operations
+- [ ] PMM statistics/assertions and bounds checks in bitmap helpers
+- [ ] Heap coalescing, `realloc`, and returning frames to the PMM
 - [ ] Arrow-key line editing and command history
-- [ ] Panic/assertion helpers
+- [ ] Panic/assertion helpers with addr2line-friendly stack traces
 
 Mid-term:
 
 - [x] 4-level paging and address spaces
-- [ ] Empty page-table reclamation, protection changes, huge pages
-- [ ] Scheduler, kernel threads, and multiple concurrent processes
-- [ ] A writable filesystem with a block device
+- [ ] Huge pages with splitting, guard pages, and user stack growth
+- [ ] A virtual-memory allocator for user programs (`mmap`/`brk`)
+- [ ] Preemptive scheduler, kernel threads, and multiple processes with PIDs
+- [ ] Synchronization primitives (spinlocks, semaphores)
+- [ ] Signals, `fork`/`exec`, and environment blocks
+- [ ] cellFS: allocation bitmap of 4096-byte cells; file table entries with
+      length-in-cells and exact byte size
+- [ ] cellFS file creation, writes, and `creat`/`seek` syscalls
+- [ ] Single-cell v1 folders with 16-byte names
+- [ ] Optional later: back cellFS with a simple disk driver (no generic VFS)
+- [ ] Exploratory: HolyC-style "core document" format
 - [ ] ACPI table parsing and APIC/IOAPIC support
 
 Long-term:
 
 - [ ] SMP support
+- [ ] USB (xHCI) keyboard and storage
 - [ ] Networking
+- [ ] Graphics improvements (fonts, double buffering)
+- [ ] RTC/wall-clock time
+- [ ] Shell pipelines, redirection, and user programs replacing builtins
 - [ ] Automated CI boot tests and real-hardware testing
+- [ ] Unit tests and syscall fuzzing
 
 ---
 

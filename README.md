@@ -22,7 +22,7 @@ subsystems.
 > custom EFI loader (UEFI), handles exceptions/IRQs, initializes a frame
 > bitmap, and runs ELF programs in ring 3 from a tar initramfs. See
 > `README.programs.md` for writing programs. There is still no scheduler,
-> disk filesystem, or general-purpose heap.
+> cellFS (the planned simple filesystem), or general-purpose heap.
 
 ------------------------------------------------------------------------
 
@@ -435,7 +435,7 @@ missing:
 - The heap is a simple bump allocator with no coalescing
 - Minimal user mode: one program at a time, a fixed 16-page stack, no
   environment block, and no scheduler — per-process PML4s and argc/argv do work
-- No disk filesystem: the initramfs is a read-only tar archive in memory
+- No cellFS yet: the initramfs is a read-only tar archive in memory
 - No ACPI, APIC, SMP, or multicore support
 - No networking
 - Keyboard support is limited to PS/2 scancode set 1; arrow keys and other
@@ -447,26 +447,86 @@ missing:
 
 ##  Roadmap
 
+**Done**
+
 - [x] 16-bit real-mode boot experiment
 - [x] Higher-half kernel booted by Limine (BIOS) and a custom loader (UEFI)
-- [x] GDT and IDT setup
-- [x] Exception and IRQ handling
-- [x] Serial console
-- [x] Framebuffer boot screen
-- [x] Memory-map parsing and bitmap PMM initialization
-- [x] Physical frame allocation and freeing
-- [x] Framebuffer text console with wrapping and scrolling
-- [x] Interactive keyboard input and basic console commands
-- [x] Basic 4-level page-table mapping and unmapping
-- [x] User mode and syscalls
-- [x] ELF64 program loader
-- [x] tar initramfs (in-memory)
-- [x] Custom UEFI bootloader
-- [ ] Empty page-table reclamation, protection changes, and huge-page handling
-- [x] Tiny kernel heap
-- [ ] Timer and scheduler
-- [ ] Disk filesystem and block drivers
-- [ ] Automated boot tests
+- [x] GDT and IDT setup, including ring-3 descriptors and TSS
+- [x] Exception and IRQ handling (PIC, PIT, keyboard), with ring-3 fault isolation
+- [x] Serial console with output and polling receive (headless commands)
+- [x] Framebuffer boot screen and full-screen text console
+- [x] Memory-map parsing and bitmap PMM with allocation/free/accounting
+- [x] Basic 4-level page tables and per-process address spaces
+- [x] Tiny kernel heap (`kmalloc`/`kzalloc`/`kfree`)
+- [x] Interactive keyboard input and shell commands
+- [x] tar initramfs parsed in memory
+- [x] ELF64 program loader with `.bss` and NX handling
+- [x] SYSCALL/SYSRET user mode, argc/argv, and 8 syscalls
+- [x] User programs (`hello`, `ls`, `cat`) with initrd file descriptors
+- [x] Custom UEFI bootloader with Limine-protocol handoff
+
+**Memory and virtual memory (next)**
+
+- [ ] Empty page-table reclamation on unmap
+- [ ] Protection changes (`mprotect`-style) and dirty/accessed-bit handling
+- [ ] 2 MiB / 1 GiB huge pages with splitting
+- [ ] Guard pages and user stack growth
+- [ ] PMM statistics/assertions and bounds checks in the bitmap helpers
+- [ ] Heap coalescing, `realloc`, and returning frames to the PMM
+- [ ] A real virtual-memory allocator (`mmap`/`brk`) for user programs
+
+**Programs and execution**
+
+- [ ] Preemptive scheduler with a timer-driven context switch
+- [ ] Multiple concurrent processes, PIDs, and a proper process control block
+- [ ] Kernel threads and synchronization primitives (spinlocks, semaphores)
+- [ ] Environment block (envp) and a richer startup ABI
+- [ ] Relocations / PIE and shared libraries
+- [ ] Signals and userspace fault handling
+- [ ] `fork`/`exec` style process lifecycle and wait/exit statuses to the shell
+
+**Files and storage — cellFS (CELL)**
+
+cellFS is my own from-scratch filesystem for CORTEX_OS, designed around KISS.
+Confirmed design: a **4096-byte allocation unit called a cell**, managed by an
+allocation bitmap (the same idea as the PMM bitmap); **hierarchical** names in
+v1 with folders; **16-byte maximum name length**; a folder fits in a single
+cell; each file table entry records the file's **length in cells and exact
+size in bytes**. Everything else — on-disk layout, the rest of the file table,
+timestamps, permissions, journaling — is still unspecified. Planning only;
+development is currently paused. Exploratory idea: simple text "core documents"
+in the spirit of TempleOS HolyC text documents, DocDol (embedding code, images, sound).
+
+- [ ] Implement cellFS (bitmap of 4096-byte cells, hierarchical v1 folders)
+- [ ] File table entries (length in cells + exact byte size) and file creation
+- [ ] Writable files and `creat` / `seek` syscalls
+- [ ] Single-cell folders with 16-byte names
+- [ ] Optional later: back cellFS with a simple disk driver (no generic VFS)
+- [ ] Exploratory: HolyC-style "core document" format
+
+**Devices and platform**
+
+- [ ] ACPI table parsing (RSDP/RSDT/MADT)
+- [ ] APIC/IOAPIC support and timer via HPET/TSC deadline
+- [ ] SMP and multicore boot
+- [ ] USB (xHCI) keyboard and storage
+- [ ] Graphics improvements: better console fonts, 24-bpp modes, double buffering
+- [ ] RTC / wall-clock time and a `@time` syscall
+
+**Shell and user experience**
+
+- [ ] Arrow-key line editing and command history
+- [ ] Shell pipelines, redirection, and background jobs (once processes exist)
+- [ ] More user programs (shell builtins moved to userspace, `echo`, `meminfo`)
+- [ ] Panic/assertion helpers with stack traces (`addr2line`-friendly)
+
+**Testing and quality**
+
+- [ ] Automated boot tests for both BIOS and UEFI paths
+- [ ] Unit tests for the PMM, heap, tar parser, and ELF loader
+- [ ] CI integration (build + QEMU smoke tests)
+- [ ] Real-hardware testing on a few machines
+- [ ] Fuzz the syscall/user-pointer validation paths
 
 ------------------------------------------------------------------------
 
