@@ -288,10 +288,10 @@ BIOS                    UEFI
   │                       │
   ▼                       ▼
 Limine            efi/BOOTX64.EFI
-  │                       │  reads \kernel.elf + \initrd.tar from the ESP,
-  │                       │  loads the ELF, builds page tables, fills the
-  │                       │  Limine responses, ExitBootServices
-  └──────────┬────────────┘
+  │                        │  reads \kernel.elf + \initrd.tar from the ESP,
+  │                        │  loads the ELF, builds page tables, fills the
+  │                        │  Limine responses, ExitBootServices
+  └──────────┬────────────-┘
              ▼
            kmain()
              │
