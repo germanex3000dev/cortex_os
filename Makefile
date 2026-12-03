@@ -7,7 +7,7 @@ LIMINE_DATA ?= limine
 BUILD   := build
 ISO_DIR := $(BUILD)/iso
 KERNEL  := $(BUILD)/kernel.elf
-ISO     := $(BUILD)/cortex.iso
+ISO     := $(BUILD)/cortex_os.iso
 EFI_APP := $(BUILD)/BOOTX64.EFI
 ESP_IMG := $(BUILD)/esp.img
 
