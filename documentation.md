@@ -667,12 +667,19 @@ HHDM (`bitmap_phys + hhdm_offset`). `kernel/pmm.c` keeps `top_adress`,
 
 ### 9.3 Helpers and API
 
-`bitmap_set/clear/test` are `static inline` and do not bounds-check. Public API:
+`bitmap_set/clear/test` are `static inline` and **bounds-check** every frame
+index against `frame_count`, logging `PMM: frame index out of range` if a
+caller passes a bad frame instead of writing past the bitmap. `bitmap_test()`
+treats out-of-range frames as "in use". Public API:
 
 ```c
-uint64_t pmm_alloc_frame(void);   /* lowest free frame, 0 on OOM */
+uint64_t pmm_alloc_frame(void);    /* lowest free frame, 0 on OOM */
 void pmm_free_frame(uint64_t phys); /* validates alignment/bounds, rejects double free */
 uint64_t pmm_free_count(void);
+uint64_t pmm_total_frames(void);    /* frames tracked in the bitmap */
+uint64_t pmm_used_frames(void);     /* total - free */
+bool pmm_is_frame_free(uint64_t phys);
+void pmm_assert_consistent(void);   /* logs if cached count != bitmap count */
 ```
 
 The allocator is linear-scan, not thread-safe, and does not zero frames —
@@ -1324,7 +1331,7 @@ Near-term:
 - [x] User mode, syscalls, and initrd file access
 - [x] Custom UEFI bootloader
 - [ ] Empty-page-table reclamation and protection-change operations
-- [ ] PMM statistics/assertions and bounds checks in bitmap helpers
+- [x] PMM statistics/assertions and bounds checks in bitmap helpers
 - [ ] Heap coalescing, `realloc`, and returning frames to the PMM
 - [ ] Arrow-key line editing and command history
 - [ ] Panic/assertion helpers with addr2line-friendly stack traces

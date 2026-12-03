@@ -460,7 +460,11 @@ static void console_execute(void) {
   } else if (line_equals("clear")) {
     console_clear();
   } else if (line_equals("mem")) {
-    console_write("PMM FREE FRAMES: ");
+    console_write("PMM FRAMES TOTAL: ");
+    console_write_hex(pmm_total_frames());
+    console_write("\nPMM FRAMES USED: ");
+    console_write_hex(pmm_used_frames());
+    console_write("\nPMM FRAMES FREE: ");
     console_write_hex(pmm_free_count());
     console_write("\n");
   } else if (line_equals("ticks")) {

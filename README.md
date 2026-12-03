@@ -471,7 +471,7 @@ missing:
 - [ ] Protection changes (`mprotect`-style) and dirty/accessed-bit handling
 - [ ] 2 MiB / 1 GiB huge pages with splitting
 - [ ] Guard pages and user stack growth
-- [ ] PMM statistics/assertions and bounds checks in the bitmap helpers
+- [x] PMM statistics/assertions and bounds checks in the bitmap helpers
 - [ ] Heap coalescing, `realloc`, and returning frames to the PMM
 - [ ] A real virtual-memory allocator (`mmap`/`brk`) for user programs
 

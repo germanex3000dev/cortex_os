@@ -2,6 +2,7 @@
 #include "limine.h"
 #include "serial.h"
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define FRAME_SIZE 4096
@@ -13,15 +14,37 @@ static uint8_t *bitmap;       /* virtual adress of the bitmap */
 static uint64_t bitmap_phys;  /* physical address of the bitmap */
 static uint64_t free_frames;
 
+/* Bounds-checked bitmap helpers.  A frame index outside [0, frame_count)
+ * indicates a bug in a caller (ELF loader, heap, VMM, or syscall path), so
+ * we log it rather than silently writing past the bitmap. */
+static inline bool frame_valid(uint64_t frame) {
+  if (frame >= frame_count || bitmap == NULL) {
+    serial_write("PMM: frame index out of range: ");
+    serial_write_hex(frame);
+    serial_write("\n");
+    return false;
+  }
+  return true;
+}
+
 static inline void bitmap_set(uint64_t frame) {
+  if (!frame_valid(frame)) {
+    return;
+  }
   bitmap[frame / 8] |= (uint8_t)(1u << (frame % 8));
 }
 
 static inline void bitmap_clear(uint64_t frame) {
+  if (!frame_valid(frame)) {
+    return;
+  }
   bitmap[frame / 8] &= (uint8_t)~(1u << (frame % 8));
 }
 
 static inline bool bitmap_test(uint64_t frame) {
+  if (!frame_valid(frame)) {
+    return true; /* treat out-of-range as "in use" so callers don't allocate it */
+  }
   return (bitmap[frame / 8] & (uint8_t)(1u << (frame % 8))) != 0;
 }
 
@@ -159,3 +182,41 @@ void pmm_free_frame(uint64_t phys) {
 }
 
 uint64_t pmm_free_count(void) { return free_frames; }
+
+uint64_t pmm_total_frames(void) { return frame_count; }
+
+uint64_t pmm_used_frames(void) {
+  return frame_count > free_frames ? frame_count - free_frames : 0;
+}
+
+bool pmm_is_frame_free(uint64_t phys) {
+  if (phys % FRAME_SIZE != 0) {
+    return false;
+  }
+  uint64_t f = phys / FRAME_SIZE;
+  if (f >= frame_count || bitmap == NULL) {
+    return false;
+  }
+  return !bitmap_test(f);
+}
+
+void pmm_assert_consistent(void) {
+  /* A quick check that the cached counter still matches the bitmap. */
+  uint64_t counted_free = 0;
+  if (bitmap == NULL) {
+    serial_write("PMM: consistency check failed (no bitmap)\n");
+    return;
+  }
+  for (uint64_t f = 0; f < frame_count; f++) {
+    if (!bitmap_test(f)) {
+      counted_free++;
+    }
+  }
+  if (counted_free != free_frames) {
+    serial_write("PMM: inconsistent free count (cached ");
+    serial_write_hex(free_frames);
+    serial_write(" vs bitmap ");
+    serial_write_hex(counted_free);
+    serial_write(")\n");
+  }
+}
