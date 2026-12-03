@@ -466,6 +466,12 @@ static void console_execute(void) {
     console_write_hex(pmm_used_frames());
     console_write("\nPMM FRAMES FREE: ");
     console_write_hex(pmm_free_count());
+    console_write("\nHEAP PAGES: ");
+    console_write_hex(kmalloc_pages());
+    console_write("\nHEAP USED: ");
+    console_write_hex(kmalloc_used());
+    console_write("\nHEAP FREE: ");
+    console_write_hex(kmalloc_free_bytes());
     console_write("\n");
   } else if (line_equals("ticks")) {
     console_write("PIT TICKS: ");

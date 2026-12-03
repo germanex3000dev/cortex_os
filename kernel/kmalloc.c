@@ -19,8 +19,9 @@ struct km_block {
 static uint64_t g_hhdm;
 static uint8_t *g_cur;
 static uint64_t g_left;
-static struct km_block *g_free_list;
+static struct km_block *g_free_list; /* kept sorted by address */
 static uint64_t g_used;
+static uint64_t g_pages; /* heap pages currently held from the PMM */
 
 static inline uint64_t align_up(uint64_t v, uint64_t a) {
   return (v + a - 1) & ~(a - 1);
@@ -32,6 +33,7 @@ void kmalloc_init(uint64_t hhdm_offset) {
   g_left = 0;
   g_free_list = NULL;
   g_used = 0;
+  g_pages = 0;
   serial_write("KMALLOC: heap ready (hhdm ");
   serial_write_hex(g_hhdm);
   serial_write(")\n");
@@ -48,7 +50,60 @@ static uint8_t *heap_new_page(void) {
   for (uint64_t i = 0; i < PAGE_SIZE; i++) {
     p[i] = 0;
   }
+  g_pages++;
   return p;
+}
+
+/* Insert a free block into the address-sorted list. */
+static void free_list_insert(struct km_block *b) {
+  struct km_block **link = &g_free_list;
+  while (*link != NULL && (uintptr_t)*link < (uintptr_t)b) {
+    link = &(*link)->next;
+  }
+  b->next = *link;
+  *link = b;
+}
+
+/* Merge any adjacent free blocks.  Two blocks are adjacent when the end of
+ * the first (header + payload) equals the start of the second. */
+static void free_list_coalesce(void) {
+  struct km_block *b = g_free_list;
+  while (b != NULL && b->next != NULL) {
+    uint8_t *end = (uint8_t *)b + sizeof(struct km_block) + b->size;
+    if (end == (uint8_t *)b->next) {
+      struct km_block *n = b->next;
+      b->size += sizeof(struct km_block) + n->size;
+      b->next = n->next;
+    } else {
+      b = b->next;
+    }
+  }
+}
+
+/* Return any heap page whose entire contents are on the free list. */
+static void reclaim_empty_pages(void) {
+  struct km_block **link = &g_free_list;
+  while (*link != NULL) {
+    struct km_block *b = *link;
+    uintptr_t start = (uintptr_t)b;
+    uintptr_t page = start & ~(PAGE_SIZE - 1);
+    uintptr_t page_end = page + PAGE_SIZE;
+    uintptr_t block_end = start + sizeof(struct km_block) + b->size;
+
+    if (start == page && block_end == page_end) {
+      /* Whole page free: drop the block and hand the frame back to the PMM. */
+      uint64_t phys = page - g_hhdm;
+      if ((uintptr_t)g_cur >= page && (uintptr_t)g_cur < page_end) {
+        g_cur = NULL; /* the bump page itself was reclaimed */
+        g_left = 0;
+      }
+      *link = b->next;
+      g_pages--;
+      pmm_free_frame(phys);
+      continue;
+    }
+    link = &b->next;
+  }
 }
 
 void *kmalloc(size_t size) {
@@ -130,8 +185,10 @@ void kfree(void *ptr) {
     return;
   }
   g_used -= b->size + sizeof(struct km_block);
-  b->next = g_free_list;
-  g_free_list = b;
+  b->next = NULL;
+  free_list_insert(b);
+  free_list_coalesce();
+  reclaim_empty_pages();
 }
 
 uint64_t kmalloc_used(void) { return g_used; }
@@ -144,3 +201,5 @@ uint64_t kmalloc_free_bytes(void) {
   }
   return total + g_left;
 }
+
+uint64_t kmalloc_pages(void) { return g_pages; }

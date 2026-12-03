@@ -24,5 +24,6 @@ void kfree(void *ptr);
 /* Diagnostics. */
 uint64_t kmalloc_used(void);
 uint64_t kmalloc_free_bytes(void);
+uint64_t kmalloc_pages(void); /* heap frames currently held from the PMM */
 
 #endif
