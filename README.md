@@ -432,7 +432,7 @@ missing:
 
 - Only basic 4 KiB page mapping and unmapping; empty page tables are not
   reclaimed, huge pages are not split, and protection changes are limited
-- The heap is a simple bump allocator with no coalescing
+- The heap has coalescing but no `realloc`, and is not thread-safe
 - Minimal user mode: one program at a time, a fixed 16-page stack, no
   environment block, and no scheduler — per-process PML4s and argc/argv do work
 - No cellFS yet: the initramfs is a read-only tar archive in memory
@@ -472,7 +472,8 @@ missing:
 - [ ] 2 MiB / 1 GiB huge pages with splitting
 - [ ] Guard pages and user stack growth
 - [x] PMM statistics/assertions and bounds checks in the bitmap helpers
-- [ ] Heap coalescing, `realloc`, and returning frames to the PMM
+- [x] Heap coalescing and returning whole free pages to the PMM
+- [ ] `realloc` for the kernel heap
 - [ ] A real virtual-memory allocator (`mmap`/`brk`) for user programs
 
 **Programs and execution**

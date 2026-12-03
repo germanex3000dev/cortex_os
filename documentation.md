@@ -100,7 +100,7 @@ Not implemented:
 
 - Scheduler and multitasking (one program runs at a time)
 - Kernel threads, signals, or IPC
-- A general-purpose heap with coalescing, or `realloc`
+- A `realloc` operation for the kernel heap
 - cellFS — the planned, deliberately simple custom filesystem (the initramfs is read-only and in RAM)
 - ACPI, APIC/IOAPIC, SMP, and multicore support
 - Networking
@@ -713,15 +713,22 @@ table's path copies and the `argc`/`argv` image built for new programs.
   bumped through the current page, taking a new frame when exhausted.
 - `kfree()` validates the magic and pushes the block onto the free list.
 - `kzalloc()` zeroes the requested bytes after allocation.
+- The free list is kept **sorted by address**. `kfree()` inserts the block in
+  order, merges it with adjacent free blocks (coalescing), then checks whether
+  any merged block covers an entire heap page. If so, that page is removed
+  from the free list and its frame is returned to the PMM with
+  `pmm_free_frame()`. If the reclaimed page was the current bump page, the
+  bump pointer is reset so the next allocation takes a fresh page.
 
-API: `kmalloc`, `kzalloc`, `kfree`, `kmalloc_used`, `kmalloc_free_bytes`.
+API: `kmalloc`, `kzalloc`, `kfree`, `kmalloc_used`, `kmalloc_free_bytes`,
+`kmalloc_pages`. The `mem` shell command prints PMM and heap statistics.
 
 ### 10.3 Limitations
 
-No coalescing of adjacent free blocks, no locks (single CPU, no scheduler yet),
-and no return of frames to the PMM. This is why the `PROG: PMM frames free
-before/after` line can drop by one after a program exits: the heap retains that
-frame for future allocations.
+There is no `realloc`, and no locks (single CPU, no scheduler yet). A heap page
+that still holds at least one live allocation cannot be returned. In practice
+the first program launch takes one frame to create the heap page; later
+launches reuse it and the PMM free count stays steady (no accumulating leak).
 
 ---
 
@@ -1286,8 +1293,8 @@ complex build systems, and generated code.
 
 - Mapping supports only 4 KiB pages; no huge-page splitting, empty-table
   reclamation, or protection-change operation.
-- The heap does not coalesce or return frames to the PMM, and is not
-  thread-safe.
+- The heap coalesces and returns whole free pages, but has no `realloc`
+  and is not thread-safe.
 - The PMM does not zero frames, lock the bitmap, or expose total statistics.
 - No guard pages or stack growth: the user stack is a fixed 16 pages.
 
@@ -1332,7 +1339,8 @@ Near-term:
 - [x] Custom UEFI bootloader
 - [ ] Empty-page-table reclamation and protection-change operations
 - [x] PMM statistics/assertions and bounds checks in bitmap helpers
-- [ ] Heap coalescing, `realloc`, and returning frames to the PMM
+- [x] Heap coalescing and returning whole free pages to the PMM
+- [ ] `realloc` for the kernel heap
 - [ ] Arrow-key line editing and command history
 - [ ] Panic/assertion helpers with addr2line-friendly stack traces
 
