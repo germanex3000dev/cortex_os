@@ -50,6 +50,12 @@ int vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
 int vmm_unmap(uint64_t virt);
 void vmm_dump(uint64_t virt);
 
+/* Change leaf permission bits (WRITABLE/USER/NX) of an existing 4 KiB
+ * mapping.  PTE_PRESENT is implicit; the page must already be mapped.
+ * Huge pages are not split, so they return VMM_ERR_HUGE. */
+int vmm_protect_in(uint64_t pml4_phys, uint64_t virt, uint64_t flags);
+int vmm_protect(uint64_t virt, uint64_t flags);
+
 /* Translate a virtual address through an arbitrary page table (physical PML4
  * address) or, for vmm_translate(), through the tables currently in CR3.
  * On success returns VMM_OK, writes the physical address to *phys_out and the

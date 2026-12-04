@@ -1002,6 +1002,16 @@ void kmain(void) {
     serial_write("\n");
     vmm_dump(v);
 
+    /* Protection test: clear the WRITABLE bit and dump the walk to confirm
+     * the leaf flag changed.  We don't attempt a write (kernel faults halt). */
+    serial_write("protect (read-only): ");
+    serial_write_hex((uint64_t)vmm_protect(v, PTE_PRESENT));
+    serial_write("\n");
+    serial_write("read after protect: ");
+    serial_write_hex(*(volatile uint64_t *)v);
+    serial_write("\n");
+    vmm_dump(v);
+
     if (vmm_unmap(v) != VMM_OK) {
       serial_write("unmap failed\n");
     } else {

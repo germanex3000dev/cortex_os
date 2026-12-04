@@ -14,6 +14,14 @@
 #define SYSCALL_CLOSE   5
 #define SYSCALL_LIST    6
 #define SYSCALL_STAT    7
+#define SYSCALL_MPROTECT 8
+
+/* User-visible protection flags for mprotect (addr, len, prot).  SYSTEM
+ * mappings always keep PTE_USER; the kernel clears it only for PROT_NONE. */
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define PROT_EXEC 4
 
 /* Dispatched from syscall_stubs.S: num in RDI, args in RSI/RDX/RCX/R8. */
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,

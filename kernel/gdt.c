@@ -66,14 +66,16 @@ static void gdt_set_gate_64base(uint32_t index_low, uint32_t index_high,
     gdt_set_gate(index_low, (uint32_t)(base & 0xFFFFFFFF), limit,
                  access, granularity);
 
-    /* High 32 bits of the base spread across base_low(16), base_middle(8),
-     * base_high(8) of the second descriptor slot. */
-    gdt[index_high].base_low = (uint16_t)((base >> 32) & 0xFFFF);
-    gdt[index_high].base_middle = (uint8_t)((base >> 48) & 0xFF);
-    gdt[index_high].base_high = (uint8_t)((base >> 56) & 0xFF);
-    gdt[index_high].limit_low = 0;
-    gdt[index_high].granularity = 0;
+    /* In a 64-bit TSS descriptor the high 8 bytes are laid out as:
+     *   bytes 0-1: base bits 32-47 (stored in our limit_low field)
+     *   bytes 2-3: base bits 48-63 (stored in our base_low field)
+     *   bytes 4-7: reserved, must be zero */
+    gdt[index_high].limit_low = (uint16_t)((base >> 32) & 0xFFFF);
+    gdt[index_high].base_low = (uint16_t)((base >> 48) & 0xFFFF);
+    gdt[index_high].base_middle = 0;
     gdt[index_high].access = 0;
+    gdt[index_high].granularity = 0;
+    gdt[index_high].base_high = 0;
 }
 
 struct tss *gdt_get_tss(void) { return &tss; }

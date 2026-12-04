@@ -123,6 +123,50 @@ int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
   return VMM_ERR_INVALID;
 }
 
+int vmm_protect_in(uint64_t pml4_phys, uint64_t virt, uint64_t flags) {
+  if (hhdm == 0) {
+    return VMM_ERR_NO_HHDM;
+  }
+  if ((virt & (PAGE_SIZE - 1)) != 0) {
+    return VMM_ERR_INVALID;
+  }
+
+  /* Only leaf permission bits may change.  PTE_PRESENT is implicit: the
+   * mapping must already exist (use vmm_unmap to remove one). */
+  uint64_t perm_mask = PTE_WRITABLE | PTE_USER | PTE_NX;
+  if ((flags & ~(PTE_PRESENT | perm_mask)) != 0) {
+    return VMM_ERR_INVALID;
+  }
+
+  uint64_t table_phys = pml4_phys;
+  for (uint32_t level = 0; level < 4; level++) {
+    uint64_t *table = (uint64_t *)(hhdm + table_phys);
+    uint64_t index = (virt >> shifts[level]) & 0x1FF;
+    uint64_t entry = table[index];
+
+    if ((entry & PTE_PRESENT) == 0) {
+      return VMM_ERR_NOT_MAPPED;
+    }
+    if (level < 3 && (entry & PTE_HUGE) != 0) {
+      /* Huge pages are not split, so their permissions cannot be changed
+       * for a single 4 KiB address. */
+      return VMM_ERR_HUGE;
+    }
+
+    if (level == 3) {
+      table[index] = (entry & ~perm_mask) | (flags & perm_mask);
+      invlpg(virt);
+      return VMM_OK;
+    }
+    table_phys = entry & PTE_ADDR_MASK;
+  }
+  return VMM_ERR_INVALID;
+}
+
+int vmm_protect(uint64_t virt, uint64_t flags) {
+  return vmm_protect_in(read_cr3() & PTE_ADDR_MASK, virt, flags);
+}
+
 int vmm_unmap_in(uint64_t pml4_phys, uint64_t virt) {
   if (hhdm == 0) {
     return VMM_ERR_NO_HHDM;

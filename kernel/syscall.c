@@ -263,6 +263,38 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     return 0;
   }
 
+  case SYSCALL_MPROTECT: {
+    /* mprotect(addr, len, prot): addr and len must be page-aligned.  The
+     * range must be in user space and currently mapped/accessible. */
+    uint64_t addr = arg1, len = arg2, prot = arg3;
+    if ((addr & (PAGE_SIZE - 1)) != 0 || (len & (PAGE_SIZE - 1)) != 0 ||
+        len == 0 || addr >= USER_VMA_LIMIT || len > USER_VMA_LIMIT ||
+        addr + len < addr || addr + len > USER_VMA_LIMIT ||
+        user_range_ok(addr, len, false) != 0) {
+      return (uint64_t)-1;
+    }
+
+    uint64_t leaf = PTE_PRESENT;
+    if ((prot & PROT_WRITE) != 0) {
+      leaf |= PTE_WRITABLE;
+    }
+    if ((prot & PROT_EXEC) == 0) {
+      leaf |= PTE_NX;
+    }
+    if (prot == PROT_NONE) {
+      /* No user access: clear PTE_USER so ring 3 faults on the page. */
+    } else {
+      leaf |= PTE_USER;
+    }
+
+    for (uint64_t v = addr; v < addr + len; v += PAGE_SIZE) {
+      if (vmm_protect(v, leaf) != VMM_OK) {
+        return (uint64_t)-1;
+      }
+    }
+    return 0;
+  }
+
   default:
     serial_write("USER: unknown syscall ");
     serial_write_hex(num);
