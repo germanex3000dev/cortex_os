@@ -4,6 +4,12 @@
 
 >This shit is sooooo much pain. I feel like I'm frying my braincells
 
+Don't use this shit. You can't even install it yet, it has no real "programs", 
+and no real functioning shell 
+
+---
+EMDASHEMDASHEMDASHEMDASH
+
 **CORTEX_OS** is an educational operating-system kernel written in C and
 x86-64 assembly. On BIOS it boots through [Limine](https://limine-bootloader.org/);
 on UEFI it boots through our own EFI application in `efi/`. Both paths use the
@@ -49,7 +55,7 @@ subsystems.
   on-demand page-table allocation, TLB invalidation, and per-process address
   spaces
 - **SYSCALL/SYSRET user mode**: ring 3 programs, 8 syscalls
-  (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`), a
+  (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`, `mprotect`), a
   kernel syscall stack, and fault isolation (a faulting program is killed
   instead of halting the kernel)
 - **User programs with arguments**: `argc`/`argv` are placed on the initial
@@ -461,14 +467,15 @@ missing:
 - [x] Interactive keyboard input and shell commands
 - [x] tar initramfs parsed in memory
 - [x] ELF64 program loader with `.bss` and NX handling
-- [x] SYSCALL/SYSRET user mode, argc/argv, and 8 syscalls
+- [x] SYSCALL/SYSRET user mode, argc/argv, and 9 syscalls
 - [x] User programs (`hello`, `ls`, `cat`) with initrd file descriptors
 - [x] Custom UEFI bootloader with Limine-protocol handoff
 
 **Memory and virtual memory (next)**
 
 - [ ] Empty page-table reclamation on unmap
-- [ ] Protection changes (`mprotect`-style) and dirty/accessed-bit handling
+- [x] Protection changes (`mprotect` syscall and `vmm_protect()`)
+- [ ] Dirty/accessed-bit handling
 - [ ] 2 MiB / 1 GiB huge pages with splitting
 - [ ] Guard pages and user stack growth
 - [x] PMM statistics/assertions and bounds checks in the bitmap helpers

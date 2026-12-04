@@ -913,6 +913,7 @@ constraint in the user's inline asm because `syscall` overwrites it.
 | 5 | `close` | fd | 0 or -1 |
 | 6 | `list` | index, buffer, length | path length or -1 |
 | 7 | `stat` | path, size pointer | 0 or -1 |
+| 8 | `mprotect` | addr, len, PROT_* flags | 0 or -1 |
 
 `programs/lib/sys.h` provides inline wrappers and helpers (`sys_puts`,
 `sys_putu64`, `sys_strlen`).
@@ -1337,7 +1338,8 @@ Near-term:
 - [x] ELF64 program loader and per-process address spaces
 - [x] User mode, syscalls, and initrd file access
 - [x] Custom UEFI bootloader
-- [ ] Empty-page-table reclamation and protection-change operations
+- [x] Protection-change operations (`vmm_protect` / `mprotect`)
+- [ ] Empty-page-table reclamation
 - [x] PMM statistics/assertions and bounds checks in bitmap helpers
 - [x] Heap coalescing and returning whole free pages to the PMM
 - [ ] `realloc` for the kernel heap
