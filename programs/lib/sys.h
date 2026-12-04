@@ -18,6 +18,13 @@
 #define SYS_CLOSE   5  /* int sys_close(int fd)                            */
 #define SYS_LIST    6  /* int sys_list(uint64_t i, char *buf, uint64_t len)*/
 #define SYS_STAT    7  /* int sys_stat(const char *path, uint64_t *size)   */
+#define SYS_MPROTECT 8 /* int sys_mprotect(void *addr, uint64_t len, int prot) */
+
+/* Protection flags for sys_mprotect. */
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define PROT_EXEC 4
 
 static inline void sys_exit(uint64_t code) {
   __asm__ volatile("syscall"
@@ -86,6 +93,16 @@ static inline int sys_stat(const char *path, uint64_t *size_out) {
   __asm__ volatile("syscall"
                    : "=a"(ret)
                    : "a"((uint64_t)SYS_STAT), "D"(path), "S"(size_out)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
+}
+
+static inline int sys_mprotect(void *addr, uint64_t len, int prot) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_MPROTECT), "D"(addr), "S"(len),
+                     "d"((uint64_t)(long)prot)
                    : "rcx", "r11", "memory");
   return (int)ret;
 }
