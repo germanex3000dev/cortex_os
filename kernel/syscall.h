@@ -15,6 +15,8 @@
 #define SYSCALL_LIST    6
 #define SYSCALL_STAT    7
 #define SYSCALL_MPROTECT 8
+#define SYSCALL_GETCHAR  9
+#define SYSCALL_SAVE     10
 
 /* User-visible protection flags for mprotect (addr, len, prot).  SYSTEM
  * mappings always keep PTE_USER; the kernel clears it only for PROT_NONE. */

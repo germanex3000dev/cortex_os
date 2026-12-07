@@ -7,5 +7,6 @@
  * the syscall dispatcher so user programs print where the user can see it.
  */
 void kputchar(char c);
+void console_backspace(void);
 
 #endif

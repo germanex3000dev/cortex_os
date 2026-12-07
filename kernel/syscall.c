@@ -2,6 +2,7 @@
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
+#include "keyboard.h"
 #include "pmm.h"
 #include "process.h"
 #include "serial.h"
@@ -180,7 +181,12 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     return SYSCALL_RESULT_EXIT;
 
   case SYSCALL_WRITE:
-    kputchar((char)arg1);
+    /* The console handles backspace itself; kputchar() would draw a glyph. */
+    if (arg1 == '\b') {
+      console_backspace();
+    } else {
+      kputchar((char)arg1);
+    }
     return 0;
 
   case SYSCALL_WRITE2: {
@@ -293,6 +299,29 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
       }
     }
     return 0;
+  }
+
+  case SYSCALL_GETCHAR: {
+    /* Non-blocking: PS/2 queue first, then the polled serial port. */
+    char c;
+    if (keyboard_getchar(&c)) {
+      return (uint64_t)(unsigned char)c;
+    }
+    serial_poll();
+    if (serial_getchar(&c)) {
+      return (uint64_t)(unsigned char)c;
+    }
+    return (uint64_t)-1;
+  }
+
+  case SYSCALL_SAVE: {
+    /* save(fd, buf, len): write back into an open initrd file. */
+    int fd = (int)arg1;
+    if (fd < 0 || fd >= PROC_MAX_FDS || arg3 > SYS_SCRATCH_SIZE ||
+        copy_from_user(sys_scratch, arg2, arg3) != 0) {
+      return (uint64_t)-1;
+    }
+    return (uint64_t)(int64_t)process_save(fd, sys_scratch, arg3);
   }
 
   default:

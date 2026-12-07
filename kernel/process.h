@@ -36,6 +36,7 @@ void process_destroy(void);
  * Returns fd (>= 0) or -1 on error; read returns bytes read or -1. */
 int process_open(const char *path);
 long process_read(int fd, uint8_t *dst, uint64_t len);
+int process_save(int fd, const uint8_t *src, uint64_t len);
 int process_close(int fd);
 
 /* Enumerate initrd entries (for the `ls` syscall).  Copies the path into

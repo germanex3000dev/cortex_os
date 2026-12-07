@@ -93,6 +93,19 @@ long process_read(int fd, uint8_t *dst, uint64_t len) {
   return (long)len;
 }
 
+/* Overwrite an open initrd file in place. The caller has already copied the
+ * user buffer into kernel memory. */
+int process_save(int fd, const uint8_t *src, uint64_t len) {
+  if (fd < 0 || fd >= PROC_MAX_FDS) {
+    return -1;
+  }
+  struct proc_fd *pfd = &g_process.fds[fd];
+  if (pfd->file == NULL) {
+    return -1;
+  }
+  return initrd_write(pfd->path, src, len);
+}
+
 int process_close(int fd) {
   if (fd < 0 || fd >= PROC_MAX_FDS || g_process.fds[fd].file == NULL) {
     return -1;

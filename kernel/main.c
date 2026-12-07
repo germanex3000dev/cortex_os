@@ -362,7 +362,7 @@ static void console_clear(void) {
   con_row = 0;
 }
 
-static void console_backspace(void) {
+void console_backspace(void) {
   if (con_cols == 0 || con_rows == 0) {
     return;
   }
