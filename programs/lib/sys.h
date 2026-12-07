@@ -19,6 +19,8 @@
 #define SYS_LIST    6  /* int sys_list(uint64_t i, char *buf, uint64_t len)*/
 #define SYS_STAT    7  /* int sys_stat(const char *path, uint64_t *size)   */
 #define SYS_MPROTECT 8 /* int sys_mprotect(void *addr, uint64_t len, int prot) */
+#define SYS_GETCHAR 9  /* long sys_getchar(void)                            */
+#define SYS_SAVE    10 /* int sys_save(int fd, const void *buf, uint64_t len)       */
 
 /* Protection flags for sys_mprotect. */
 #define PROT_NONE 0
@@ -103,6 +105,26 @@ static inline int sys_mprotect(void *addr, uint64_t len, int prot) {
                    : "=a"(ret)
                    : "a"((uint64_t)SYS_MPROTECT), "D"(addr), "S"(len),
                      "d"((uint64_t)(long)prot)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
+}
+
+/* Non-blocking input: returns the next character, or -1 if none is waiting. */
+static inline long sys_getchar(void) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_GETCHAR)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+/* Save up to 512 bytes back into an open initrd file (in-memory only). */
+static inline int sys_save(int fd, const void *buf, uint64_t len) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_SAVE), "D"((long)fd), "S"(buf), "d"(len)
                    : "rcx", "r11", "memory");
   return (int)ret;
 }

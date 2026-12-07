@@ -5,22 +5,42 @@ Programs are freestanding x86-64 ELF64 executables (no libc). They live in
 bootloader passes to the kernel as a Limine module. From the shell:
 
 ```
-LS                          list files in the initrd
-CAT /HELLO.TXT              print a file (shell built-in)
-RUN /BIN/HELLO              run an ELF program
-RUN /BIN/CAT /HELLO.TXT     run a program with arguments
+ls                          list files in the initrd
+cat /hello.txt              print a file (shell built-in)
+run /bin/hello              run an ELF program
+run /bin/cat /hello.txt     run a program with arguments
+run /bin/edit               edit /notes.txt (ESC saves and quits)
 ```
 
 Programs can also read the initrd themselves with the `open`/`read`/`close`
-syscalls — `programs/cat.c` and `programs/ls.c` are working examples.
+syscalls - `programs/cat.c` and `programs/ls.c` are working examples.
+
+## The tiny editor
+
+`programs/edit.S` is a 288-byte ELF64 editor built from hand-written assembly
+(no crt0, no libc). It prints the file it opens, echoes what you type, handles
+Backspace, and saves on **ESC**:
+
+```
+run /bin/edit              # opens /notes.txt by default
+run /bin/edit /hello.txt   # or an explicit path
+```
+
+It is append-only once a line is committed (like `mini`): there is no cursor
+movement, scrollback, or undo. The buffer is 512 bytes and `.bss`, so it adds
+zero bytes to the executable. Saving overwrites the file's tar block in RAM;
+it is lost on reboot. Type `ESC` (not Ctrl-D) because the OS keyboard map has
+no Ctrl combinations.
 
 ## Add a new program
 
 1. Create `programs/myprog.c` with an `int main(int argc, char **argv)` using
    `programs/lib/sys.h`. `argc`/`argv` are filled in by the kernel from the
    shell command line (argv[0] is the program path).
-2. Run `make` — the Makefile auto-discovers `programs/*.c`, builds each to
-   `build/programs/<name>`, and adds it to the initrd as `bin/<name>`.
+2. Run `make` - the Makefile auto-discovers `programs/*.c` and `programs/*.S`
+   (except `crt0.S`), builds each to `build/programs/<name>`, and adds it to
+   the initrd as `bin/<name>`. C programs use `crt0.S` and `programs/linker.ld`;
+   assembly programs may link with `ld -s -N` for a minimal image.
 3. Boot the OS and type `run /bin/myprog arg1 arg2`.
 
 ## Syscall ABI
@@ -40,6 +60,9 @@ in inline asm (otherwise the compiler may only set it once before a loop).
 | 5 | `close`   | fd                                  | 0 or -1                       |
 | 6 | `list`    | index, buffer, length               | path length or -1 (past end)  |
 | 7 | `stat`    | path, pointer to uint64_t size      | 0 or -1                       |
+| 8 | `mprotect` | addr, len, PROT_* flags            | 0 or -1                       |
+| 9 | `getchar` | -                                  | next char, or -1 if none      |
+| 10 | `save`   | fd, buffer, length                  | 0 or -1                       |
 
 Use the inline helpers in `programs/lib/sys.h`:
 
@@ -55,8 +78,11 @@ if (fd >= 0) {
 
 Notes:
 
-- The initrd is **read-only**: `open` only finds existing files; there is no
-  `write`-to-file syscall (syscall 2 writes to the console).
+- Syscall 2 writes to the **console**, not to a file. `save` (10) overwrites an
+  already-open initrd file in memory (up to its 512-byte tar block); there is
+  no file creation and nothing survives a reboot.
+- `getchar` (9) is non-blocking: it polls the PS/2 queue, then COM1. A program
+  that wants input must loop until it returns something other than -1.
 - At most 8 files can be open at once per program.
 - User pointers are validated by walking the current page tables before any
   data is copied, so bad pointers return -1 instead of faulting the kernel.
@@ -64,16 +90,16 @@ Notes:
 
 ## Kernel-side implementation
 
-- `kernel/kmalloc.c` — tiny bump heap with a first-fit free list (backing the
+- `kernel/kmalloc.c` - tiny bump heap with a first-fit free list (backing the
   fd table's path copies).
-- `kernel/process.c` — the current process's fd table and initrd file ops.
-- `kernel/syscall.c` — dispatch, user-pointer validation, and copy helpers.
-- `kernel/main.c` — builds the initial `argc`/`argv`/`envp` user stack and
+- `kernel/process.c` - the current process's fd table and initrd file ops.
+- `kernel/syscall.c` - dispatch, user-pointer validation, and copy helpers.
+- `kernel/main.c` - builds the initial `argc`/`argv`/`envp` user stack and
   enters ring 3.
 
 ## Boot paths
 
-- `make run`       — BIOS boot (Limine loads kernel + initrd module)
-- `make run-uefi`  — UEFI boot via the custom `efi/` bootloader
+- `make run`       - BIOS boot (Limine loads kernel + initrd module)
+- `make run-uefi`  - UEFI boot via the custom `efi/` bootloader
   (loads `/kernel.elf` and `/initrd.tar` from the FAT ESP, builds page tables,
   fills the Limine responses, then exits boot services and jumps to `kmain`).

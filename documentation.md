@@ -88,7 +88,7 @@ Implemented:
   translation lookups, and per-process address spaces
 - ELF64 program loader with `PT_LOAD` mapping and `.bss` handling
 - Tar initramfs parser and file syscalls backed by it
-- SYSCALL/SYSRET user mode with 8 syscalls, an 8-entry fd table per process,
+- SYSCALL/SYSRET user mode with 10 syscalls, an 8-entry fd table per process,
   and `argc`/`argv` on the initial user stack
 - Framebuffer rendering with 16/24/32-bpp support
 - Boot screen with a two-second delay and a full-screen text console
@@ -244,9 +244,11 @@ cortex_os/
 │   ├── hello.c              # example program (prints arguments)
 │   ├── ls.c                 # example program (uses list/stat syscalls)
 │   ├── cat.c                # example program (uses open/read/close syscalls)
+│   ├── edit.S               # 288-byte assembly editor (getchar/save)
 │   └── lib/sys.h            # syscall wrappers and string helpers
 ├── initrd/                  # source files packed into the initramfs
 │   ├── hello.txt
+│   ├── notes.txt
 │   └── second.txt
 ├── limine/                  # vendored Limine source and binaries
 ├── old/                     # original 16-bit real-mode experiments
@@ -914,6 +916,12 @@ constraint in the user's inline asm because `syscall` overwrites it.
 | 6 | `list` | index, buffer, length | path length or -1 |
 | 7 | `stat` | path, size pointer | 0 or -1 |
 | 8 | `mprotect` | addr, len, PROT_* flags | 0 or -1 |
+| 9 | `getchar` | — | next char, or -1 if none waiting |
+| 10 | `save` | fd, buffer, length | 0 or -1 |
+
+`getchar` polls the PS/2 keyboard queue and then COM1; `save` overwrites an
+open initrd file in memory (up to its 512-byte tar block). `putchar('\b')`
+erases on the console instead of drawing a glyph.
 
 `programs/lib/sys.h` provides inline wrappers and helpers (`sys_puts`,
 `sys_putu64`, `sys_strlen`).
@@ -943,9 +951,10 @@ struct process {
 
 `process_init(pml4)` clears the fds at program launch; `process_destroy()` frees
 all remaining path copies when the program exits or faults.
-`process_open/read/close/list/stat` implement the file syscalls over the
+`process_open/read/save/close/list/stat` implement the file syscalls over the
 initrd table. A fd holds a pointer to an initrd entry, a read offset, and a
-heap-allocated path copy. At most 8 files can be open at once.
+heap-allocated path copy. `process_save()` writes through that pointer into
+the file's tar data block in RAM. At most 8 files can be open at once.
 
 This is an intentionally minimal "process": no PID, saved registers, queues,
 or scheduler. With preemption, this struct would become a real PCB.
@@ -1305,7 +1314,8 @@ complex build systems, and generated code.
 - No FPU/SSE context management or stack canaries.
 - User programs have no environment block (envp is a single NULL) and no
   dynamic linker — they must be statically linked and freestanding.
-- The initrd is read-only; there is no file-creation or write-to-file syscall.
+- No file creation or persistence: `save` overwrites an existing initrd file
+  in RAM only, and nothing is written to disk.
 
 ### Devices and I/O
 

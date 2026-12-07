@@ -17,7 +17,7 @@ Limine boot protocol to hand off to the kernel. The kernel runs in the higher
 half of virtual memory, brings up the core x86-64 descriptor tables and
 interrupt hardware, prints diagnostics over a serial port, draws a deliberately
 brutalist boot screen on the framebuffer, and switches to a full-screen text
-console with a few commands — including running ELF programs from a tar
+console with a few commands - including running ELF programs from a tar
 initramfs.
 
 It is not a usable general-purpose OS yet. It is a compact, readable base for
@@ -54,10 +54,13 @@ subsystems.
 - **Basic 4-level paging** with `vmm_map()` / `vmm_unmap()` for 4 KiB pages,
   on-demand page-table allocation, TLB invalidation, and per-process address
   spaces
-- **SYSCALL/SYSRET user mode**: ring 3 programs, 8 syscalls
-  (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`, `mprotect`), a
-  kernel syscall stack, and fault isolation (a faulting program is killed
-  instead of halting the kernel)
+- **SYSCALL/SYSRET user mode**: ring 3 programs, 10 syscalls
+  (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`,
+  `mprotect`, `getchar`, `save`), a kernel syscall stack, and fault isolation
+  (a faulting program is killed instead of halting the kernel)
+- **A 288-byte editor**: `programs/edit.S` is a freestanding assembly program
+  that opens an initrd file, echoes typed text, handles Backspace, and saves
+  with ESC - no libc and no crt0
 - **User programs with arguments**: `argc`/`argv` are placed on the initial
   user stack; `programs/cat.c` and `programs/ls.c` use the file syscalls
 - **ELF64 program loader** that maps `PT_LOAD` segments of `programs/*.c`
@@ -74,7 +77,7 @@ subsystems.
 - **Framebuffer renderer** with 16/24/32-bpp support and an 8x8 bitmap font
 - **Exception panic reporting** over serial, including vector, RIP, and error
   code
-- **No external runtime dependencies** — the kernel is freestanding and links
+- **No external runtime dependencies** - the kernel is freestanding and links
   against no libc
 
 ------------------------------------------------------------------------
@@ -112,7 +115,7 @@ Required:
 - `ld`
 - `make`
 - `xorriso`
-- `mtools` (`mformat`, `mmd`, `mcopy` — used to build the FAT EFI system partition)
+- `mtools` (`mformat`, `mmd`, `mcopy` - used to build the FAT EFI system partition)
 - `tar` and `truncate` (coreutils)
 - The Limine binaries already vendored in `limine/`
 
@@ -166,13 +169,13 @@ The build produces:
 
 ```text
 build/
-├── cortex.iso          # bootable hybrid BIOS/UEFI ISO
-├── kernel.elf          # ELF64 kernel with symbols
-├── BOOTX64.EFI         # custom UEFI bootloader (PE32+)
-├── esp.img             # FAT image with the bootloader, kernel and initrd
-├── programs/           # compiled user programs (ELF64)
-├── initrd_stage/       # staging tree for the initramfs
-└── *.o                 # object files
+|-- cortex.iso          # bootable hybrid BIOS/UEFI ISO
+|-- kernel.elf          # ELF64 kernel with symbols
+|-- BOOTX64.EFI         # custom UEFI bootloader (PE32+)
+|-- esp.img             # FAT image with the bootloader, kernel and initrd
+|-- programs/           # compiled user programs (ELF64)
+|-- initrd_stage/       # staging tree for the initramfs
+`-- *.o                 # object files
 
 initrd.tar              # generated at the repository root, packed into the ISO
 ```
@@ -254,14 +257,20 @@ COMMANDS
 
 EXAMPLES
   LS
-  CAT /HELLO.TXT
-  RUN /BIN/HELLO
-  RUN /BIN/CAT /HELLO.TXT
+  CAT /hello.txt
+  RUN /bin/hello
+  RUN /bin/cat /hello.txt
+  RUN /bin/edit
 ```
 
 Type in the console with the keyboard. `Backspace` edits the current line,
 `Enter` runs the command, and the prompt returns after each command. Command
-names are case-insensitive (paths passed to `cat` and `run` are not).
+names are case-insensitive, but paths passed to `cat` and `run` are not.
+
+`run /bin/edit` starts the tiny editor on `/notes.txt` (or on a path you pass
+as the first argument). It shows the file, echoes what you type, and saves
+into the in-memory initrd when you press **ESC**. The buffer holds 512 bytes
+and no changes survive a reboot.
 
 The serial console reports boot progress and the user-program selftest,
 ending with something like:
@@ -291,32 +300,32 @@ boot screen falls back to a bounded busy-wait before showing the console.
 
 ```text
 BIOS                    UEFI
-  │                       │
-  ▼                       ▼
+  |                       |
+  v                       v
 Limine            efi/BOOTX64.EFI
-  │                       │  reads \kernel.elf + \initrd.tar from the ESP,
-  │                       │  loads the ELF, builds page tables, fills the
-  │                       │  Limine responses, ExitBootServices
-  └──────────┬────────────┘
-             ▼
+  |                       |  reads \kernel.elf + \initrd.tar from the ESP,
+  |                       |  loads the ELF, builds page tables, fills the
+  |                       |  Limine responses, ExitBootServices
+  `----------+------------+
+             v
            kmain()
-             │
-             ├── serial_init()             COM1 diagnostics
-             ├── gdt_init()                kernel/user descriptors, TSS
-             ├── keyboard_init()           IRQ1 scancode queue
-             ├── idt_init()                exceptions, PIC remap, IRQs
-             ├── dump_memmap()             memory map over serial
-             ├── pmm_init()                frame bitmap
-             ├── initrd_init()             parse initrd.tar from the module
-             ├── framebuffer copy          console survives the CR3 switch
-             ├── vmm_kernel_init()         kernel page tables + CR3 switch
-             ├── syscall_init()            SYSCALL MSRs
-             ├── PIT channel 0 setup
-             ├── framebuffer boot screen
-             ├── wait ~2 seconds (36 PIT ticks)
-             ├── clear screen, initialize console, print status
-             ├── run /bin/hello from the initrd (user-mode selftest)
-             └── loop: drain keyboard/serial input, then hlt
+             |
+             |-- serial_init()             COM1 diagnostics
+             |-- gdt_init()                kernel/user descriptors, TSS
+             |-- keyboard_init()           IRQ1 scancode queue
+             |-- idt_init()                exceptions, PIC remap, IRQs
+             |-- dump_memmap()             memory map over serial
+             |-- pmm_init()                frame bitmap
+             |-- initrd_init()             parse initrd.tar from the module
+             |-- framebuffer copy          console survives the CR3 switch
+             |-- vmm_kernel_init()         kernel page tables + CR3 switch
+             |-- syscall_init()            SYSCALL MSRs
+             |-- PIT channel 0 setup
+             |-- framebuffer boot screen
+             |-- wait ~2 seconds (36 PIT ticks)
+             |-- clear screen, initialize console, print status
+             |-- run /bin/hello from the initrd (user-mode selftest)
+             `-- loop: drain keyboard/serial input, then hlt
 ```
 
 The kernel is linked as a higher-half ELF at `0xffffffff80000000`. Whichever
@@ -332,48 +341,48 @@ response structures stay reachable.
 
 ```text
 cortex_os/
-├── Makefile                 # build, ISO, programs, and QEMU targets
-├── linker.ld                # higher-half ELF layout and Limine request section
-├── limine.conf              # Limine boot entry (BIOS)
-├── initrd.tar               # generated ustar archive (kernel + programs)
-├── initrd/                  # files packed into the initrd
-│   └── hello.txt, second.txt
-├── README.md                # this file
-├── README.programs.md       # guide to writing user programs
-├── documentation.md         # detailed technical documentation
-├── LICENSE                  # MIT license
-├── kernel/
-│   ├── main.c               # kmain, Limine requests, console, shell, run_program
-│   ├── serial.c/.h          # COM1 serial driver
-│   ├── io.h                 # port I/O helpers
-│   ├── gdt.c/.h             # Global Descriptor Table and TSS
-│   ├── idt.c/.h             # IDT, exceptions, PIC, timer tick counter
-│   ├── interrupts.S         # GDT/IDT loaders and interrupt stubs
-│   ├── keyboard.c/.h        # PS/2 scancode decoding and input queue
-│   ├── pmm.c/.h             # bitmap physical memory manager
-│   ├── vmm.c/.h             # page-table walking, mapping, address spaces
-│   ├── syscall.c/.h         # syscall dispatcher and MSR setup
-│   ├── kmalloc.c/.h         # tiny kernel heap (bump + free list)
-│   ├── process.c/.h         # current process, fd table, initrd file ops
-│   ├── syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
-│   ├── elf.c/.h             # ELF64 program loader
-│   ├── initrd.c/.h          # ustar initramfs parser
-│   ├── console.h            # kputchar declaration
-│   ├── user_hello.S         # legacy raw-blob ring-3 test program
-│   ├── user_badread.S       # legacy raw-blob fault test program
-│   ├── limine.h             # vendored Limine protocol header
-│   └── font8x8.h            # public-domain 8x8 bitmap font
-├── efi/
-│   ├── main.c               # custom UEFI bootloader
-│   └── uefi.h               # minimal UEFI types and protocols
-├── programs/
-│   ├── crt0.S               # user program entry point
-│   ├── linker.ld            # user program ELF layout (0x400000)
-│   ├── hello.c              # example program
-│   └── lib/sys.h            # syscall wrappers
-├── limine/                  # vendored Limine binaries and source
-├── old/                     # original 16-bit real-mode experiments
-└── build/                   # generated output (ignored by git)
+|-- Makefile                 # build, ISO, programs, and QEMU targets
+|-- linker.ld                # higher-half ELF layout and Limine request section
+|-- limine.conf              # Limine boot entry (BIOS)
+|-- initrd.tar               # generated ustar archive (kernel + programs)
+|-- initrd/                  # files packed into the initrd
+|   `-- hello.txt, second.txt
+|-- README.md                # this file
+|-- README.programs.md       # guide to writing user programs
+|-- documentation.md         # detailed technical documentation
+|-- LICENSE                  # MIT license
+|-- kernel/
+|   |-- main.c               # kmain, Limine requests, console, shell, run_program
+|   |-- serial.c/.h          # COM1 serial driver
+|   |-- io.h                 # port I/O helpers
+|   |-- gdt.c/.h             # Global Descriptor Table and TSS
+|   |-- idt.c/.h             # IDT, exceptions, PIC, timer tick counter
+|   |-- interrupts.S         # GDT/IDT loaders and interrupt stubs
+|   |-- keyboard.c/.h        # PS/2 scancode decoding and input queue
+|   |-- pmm.c/.h             # bitmap physical memory manager
+|   |-- vmm.c/.h             # page-table walking, mapping, address spaces
+|   |-- syscall.c/.h         # syscall dispatcher and MSR setup
+|   |-- kmalloc.c/.h         # tiny kernel heap (bump + free list)
+|   |-- process.c/.h         # current process, fd table, initrd file ops
+|   |-- syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
+|   |-- elf.c/.h             # ELF64 program loader
+|   |-- initrd.c/.h          # ustar initramfs parser
+|   |-- console.h            # kputchar declaration
+|   |-- user_hello.S         # legacy raw-blob ring-3 test program
+|   |-- user_badread.S       # legacy raw-blob fault test program
+|   |-- limine.h             # vendored Limine protocol header
+|   `-- font8x8.h            # public-domain 8x8 bitmap font
+|-- efi/
+|   |-- main.c               # custom UEFI bootloader
+|   `-- uefi.h               # minimal UEFI types and protocols
+|-- programs/
+|   |-- crt0.S               # user program entry point
+|   |-- linker.ld            # user program ELF layout (0x400000)
+|   |-- hello.c              # example program
+|   `-- lib/sys.h            # syscall wrappers
+|-- limine/                  # vendored Limine binaries and source
+|-- old/                     # original 16-bit real-mode experiments
+`-- build/                   # generated output (ignored by git)
 ```
 
 The `old/` directory contains the first real-mode boot-sector experiments. It
@@ -387,8 +396,8 @@ are built from `programs/`.
 
 The physical memory manager (PMM) uses one bit per 4 KiB frame:
 
-- `1` — the frame is in use or reserved
-- `0` — the frame is free
+- `1` - the frame is in use or reserved
+- `0` - the frame is free
 
 `pmm_init()` performs the following steps:
 
@@ -421,9 +430,9 @@ algorithm and bitmap layout.
 
 ##  Documentation
 
-- **[README.programs.md](README.programs.md)** — writing and adding user
+- **[README.programs.md](README.programs.md)** - writing and adding user
   programs, plus the syscall ABI.
-- **[documentation.md](documentation.md)** — complete technical reference:
+- **[documentation.md](documentation.md)** - complete technical reference:
   boot handoff, linker layout, GDT/IDT details, interrupt stack frames,
   PIC/PIT programming, PMM internals, framebuffer console, build flags,
   debugging, and known limitations. (Some of the older sections predate the
@@ -440,7 +449,7 @@ missing:
   reclaimed, huge pages are not split, and protection changes are limited
 - The heap has coalescing but no `realloc`, and is not thread-safe
 - Minimal user mode: one program at a time, a fixed 16-page stack, no
-  environment block, and no scheduler — per-process PML4s and argc/argv do work
+  environment block, and no scheduler - per-process PML4s and argc/argv do work
 - No cellFS yet: the initramfs is a read-only tar archive in memory
 - No ACPI, APIC, SMP, or multicore support
 - No networking
@@ -493,15 +502,15 @@ missing:
 - [ ] Signals and userspace fault handling
 - [ ] `fork`/`exec` style process lifecycle and wait/exit statuses to the shell
 
-**Files and storage — cellFS (CELL)**
+**Files and storage - cellFS (CELL)**
 
 cellFS is my own from-scratch filesystem for CORTEX_OS, designed around KISS.
 Confirmed design: a **4096-byte allocation unit called a cell**, managed by an
 allocation bitmap (the same idea as the PMM bitmap); **hierarchical** names in
 v1 with folders; **16-byte maximum name length**; a folder fits in a single
 cell; each file table entry records the file's **length in cells and exact
-size in bytes**. Everything else — on-disk layout, the rest of the file table,
-timestamps, permissions, journaling — is still unspecified. Planning only;
+size in bytes**. Everything else - on-disk layout, the rest of the file table,
+timestamps, permissions, journaling - is still unspecified. Planning only;
 development is currently paused. Exploratory idea: simple text "core documents"
 in the spirit of TempleOS HolyC text documents, DocDol (embedding code, images, sound).
 
@@ -548,4 +557,4 @@ The vendored Limine code and binaries retain their own upstream license; see
 
 ------------------------------------------------------------------------
 
-**CORTEX_OS** — small kernel, low-level details, no magic.
+**CORTEX_OS** - small kernel, low-level details, no magic.
