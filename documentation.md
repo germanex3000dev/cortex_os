@@ -1,4 +1,4 @@
-# CORTEX_OS — Technical Documentation
+# CORTEX_OS - Technical Documentation
 
 This document describes the design and implementation of CORTEX_OS as it
 currently exists. It is intended for someone reading the source for the first
@@ -43,9 +43,9 @@ there are no hidden frameworks or runtime libraries.
 20. [Current limitations](#20-current-limitations)
 21. [Roadmap](#21-roadmap)
 22. [License](#22-license)
-23. [Appendix A — I/O ports](#appendix-a-io-ports)
-24. [Appendix B — Interrupt vectors](#appendix-b-interrupt-vectors)
-25. [Appendix C — Example boot log](#appendix-c-example-boot-log)
+23. [Appendix A - I/O ports](#appendix-a-io-ports)
+24. [Appendix B - Interrupt vectors](#appendix-b-interrupt-vectors)
+25. [Appendix C - Example boot log](#appendix-c-example-boot-log)
 
 ---
 
@@ -101,7 +101,7 @@ Not implemented:
 - Scheduler and multitasking (one program runs at a time)
 - Kernel threads, signals, or IPC
 - A `realloc` operation for the kernel heap
-- cellFS — the planned, deliberately simple custom filesystem (the initramfs is read-only and in RAM)
+- cellFS - the planned, deliberately simple custom filesystem (the initramfs is read-only and in RAM)
 - ACPI, APIC/IOAPIC, SMP, and multicore support
 - Networking
 - Arrow-key line editing and command history
@@ -206,54 +206,54 @@ The vendored files retain their upstream license at `limine/LICENSE`.
 
 ```text
 cortex_os/
-├── Makefile                 # compile, link, ISO, program, and QEMU targets
-├── linker.ld                # higher-half ELF layout
-├── limine.conf              # Limine boot menu entry (BIOS)
-├── initrd.tar               # generated ustar archive (kernel-built)
-├── README.md                # project overview and quick start
-├── README.programs.md       # user-program guide and syscall ABI
-├── documentation.md         # this document
-├── LICENSE                  # MIT license
-├── kernel/
-│   ├── main.c               # kmain, Limine requests, console, shell, run_program
-│   ├── serial.c/.h          # COM1 driver (output + polling receive)
-│   ├── io.h                 # inline port I/O helpers
-│   ├── gdt.c/.h             # GDT, TSS, IST stacks
-│   ├── idt.c/.h             # IDT, PIC, PIT tick counter, exception handling
-│   ├── keyboard.c/.h        # PS/2 scancode decoding and input queue
-│   ├── interrupts.S         # descriptor loaders and interrupt entry stubs
-│   ├── pmm.c/.h             # bitmap physical memory manager
-│   ├── vmm.c/.h             # page tables, address spaces, translation
-│   ├── kmalloc.c/.h         # tiny kernel heap
-│   ├── elf.c/.h             # ELF64 program loader
-│   ├── initrd.c/.h          # ustar initramfs parser
-│   ├── process.c/.h         # current process, fd table, file operations
-│   ├── syscall.c/.h         # syscall dispatcher, user checks, MSR setup
-│   ├── syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
-│   ├── console.h            # kputchar declaration
-│   ├── user_hello.S         # legacy raw-blob ring-3 test program
-│   ├── user_badread.S       # legacy raw-blob fault test program
-│   ├── limine.h             # vendored Limine protocol definitions
-│   └── font8x8.h            # public-domain 8x8 bitmap font
-├── efi/
-│   ├── main.c               # custom UEFI bootloader
-│   └── uefi.h               # minimal UEFI types and protocols
-├── programs/
-│   ├── crt0.S               # user _start → main(argc, argv)
-│   ├── linker.ld            # user ELF layout at 0x400000
-│   ├── hello.c              # example program (prints arguments)
-│   ├── ls.c                 # example program (uses list/stat syscalls)
-│   ├── cat.c                # example program (uses open/read/close syscalls)
-│   ├── edit.S               # 288-byte assembly editor (getchar/save)
-│   └── lib/sys.h            # syscall wrappers and string helpers
-├── initrd/                  # source files packed into the initramfs
-│   ├── hello.txt
-│   ├── notes.txt
-│   └── second.txt
-├── limine/                  # vendored Limine source and binaries
-├── old/                     # original 16-bit real-mode experiments
-├── build/                   # generated build output, git-ignored
-└── .gitignore               # ignores build/ and *.o
+|-- Makefile                 # compile, link, ISO, program, and QEMU targets
+|-- linker.ld                # higher-half ELF layout
+|-- limine.conf              # Limine boot menu entry (BIOS)
+|-- initrd.tar               # generated ustar archive (kernel-built)
+|-- README.md                # project overview and quick start
+|-- README.programs.md       # user-program guide and syscall ABI
+|-- documentation.md         # this document
+|-- LICENSE                  # MIT license
+|-- kernel/
+|   |-- main.c               # kmain, Limine requests, console, shell, run_program
+|   |-- serial.c/.h          # COM1 driver (output + polling receive)
+|   |-- io.h                 # inline port I/O helpers
+|   |-- gdt.c/.h             # GDT, TSS, IST stacks
+|   |-- idt.c/.h             # IDT, PIC, PIT tick counter, exception handling
+|   |-- keyboard.c/.h        # PS/2 scancode decoding and input queue
+|   |-- interrupts.S         # descriptor loaders and interrupt entry stubs
+|   |-- pmm.c/.h             # bitmap physical memory manager
+|   |-- vmm.c/.h             # page tables, address spaces, translation
+|   |-- kmalloc.c/.h         # tiny kernel heap
+|   |-- elf.c/.h             # ELF64 program loader
+|   |-- initrd.c/.h          # ustar initramfs parser
+|   |-- process.c/.h         # current process, fd table, file operations
+|   |-- syscall.c/.h         # syscall dispatcher, user checks, MSR setup
+|   |-- syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
+|   |-- console.h            # kputchar declaration
+|   |-- user_hello.S         # legacy raw-blob ring-3 test program
+|   |-- user_badread.S       # legacy raw-blob fault test program
+|   |-- limine.h             # vendored Limine protocol definitions
+|   `-- font8x8.h            # public-domain 8x8 bitmap font
+|-- efi/
+|   |-- main.c               # custom UEFI bootloader
+|   `-- uefi.h               # minimal UEFI types and protocols
+|-- programs/
+|   |-- crt0.S               # user _start -> main(argc, argv)
+|   |-- linker.ld            # user ELF layout at 0x400000
+|   |-- hello.c              # example program (prints arguments)
+|   |-- ls.c                 # example program (uses list/stat syscalls)
+|   |-- cat.c                # example program (uses open/read/close syscalls)
+|   |-- edit.S               # 288-byte assembly editor (getchar/save)
+|   `-- lib/sys.h            # syscall wrappers and string helpers
+|-- initrd/                  # source files packed into the initramfs
+|   |-- hello.txt
+|   |-- notes.txt
+|   `-- second.txt
+|-- limine/                  # vendored Limine source and binaries
+|-- old/                     # original 16-bit real-mode experiments
+|-- build/                   # generated build output, git-ignored
+`-- .gitignore               # ignores build/ and *.o
 ```
 
 The `old/` directory is not compiled. It preserves the earlier BIOS boot-sector
@@ -356,9 +356,9 @@ rebuilds all C objects.
    archive at the repository root (a dependency of the ISO).
 4. `build/esp.img` is a 1440 KiB FAT12 image created with `truncate` +
    `mformat`, containing:
-   - `/EFI/BOOT/BOOTX64.EFI` — our loader
-   - `/kernel.elf` — the kernel image
-   - `/initrd.tar` — the archive
+   - `/EFI/BOOT/BOOTX64.EFI` - our loader
+   - `/kernel.elf` - the kernel image
+   - `/initrd.tar` - the archive
 
 ### 4.5 ISO construction
 
@@ -436,7 +436,7 @@ SystemTable)` with the Microsoft x64 ABI (`EFIAPI`). Its sequence:
    (base, size, resolution, pitch, 32-bpp pixel format).
 5. Query the EFI memory map.
 6. Build page tables:
-   - identity map 0–4 GiB with 2 MiB pages so the loader keeps executing;
+   - identity map 0-4 GiB with 2 MiB pages so the loader keeps executing;
    - map the kernel image at its higher-half virtual base with **4 KiB pages**
      (the physical base is only page-aligned);
    - HHDM-map usable RAM, the initrd, and the framebuffer with 2 MiB pages.
@@ -542,7 +542,7 @@ bool serial_getchar(char *out);
 `\n` to `\r\n`. `serial_write_hex()` prints `0x` followed by 16 uppercase hex
 digits. `serial_poll()` reads any received bytes into a 256-byte ring buffer;
 `serial_getchar()` drains it. The main loop polls it so commands can be typed
-over serial in headless QEMU runs — this is how the automated checks work.
+over serial in headless QEMU runs - this is how the automated checks work.
 
 ### 6.3 Limitations
 
@@ -559,12 +559,12 @@ diagnostic and command channel, not a general serial subsystem.
 
 | Index | Selector | Descriptor | Privilege |
 | --- | --- | --- | --- |
-| 0 | `0x00` | Null | — |
+| 0 | `0x00` | Null | - |
 | 1 | `0x08` | Kernel code | Ring 0 |
 | 2 | `0x10` | Kernel data | Ring 0 |
 | 3 | `0x18` (`0x1B` with RPL 3) | User data | Ring 3 |
 | 4 | `0x20` (`0x23` with RPL 3) | User code | Ring 3 |
-| 5–6 | `0x28` | 64-bit TSS (two slots) | Ring 0 |
+| 5-6 | `0x28` | 64-bit TSS (two slots) | Ring 0 |
 
 The unusual user ordering (data before code) is deliberate: `sysretq` loads
 `SS = 0x18 | 3 = 0x1B` and `CS = 0x20 | 3 = 0x23` from the `STAR` MSR, which is
@@ -576,13 +576,13 @@ bases are ignored and the address space is flat.
 
 ### 7.2 TSS and stacks
 
-The TSS spans two GDT slots because a 64-bit TSS base uses bits 32–63 from the
+The TSS spans two GDT slots because a 64-bit TSS base uses bits 32-63 from the
 second slot. Its fields are filled by `kmain`:
 
-- `rsp0` = `gdt_get_rsp0_top()` — kernel stack used on ring-0 entry via
+- `rsp0` = `gdt_get_rsp0_top()` - kernel stack used on ring-0 entry via
   SYSCALL (the stack in `syscall_stubs.S`, 16 KiB).
-- `ist1` = `gdt_get_ist1_top()` — separate 16 KiB IST stack for double faults.
-- `iopb_offset` = `sizeof(struct tss)` — no I/O bitmap.
+- `ist1` = `gdt_get_ist1_top()` - separate 16 KiB IST stack for double faults.
+- `iopb_offset` = `sizeof(struct tss)` - no I/O bitmap.
 
 `gdt_init()` calls `gdt_load()` (assembly), which does `lgdt`, reloads data
 segments with `0x10`, and performs a far return to reload `CS` with `0x08`.
@@ -596,7 +596,7 @@ segments with `0x10`, and performs a far return to reload `CS` with `0x08`.
 
 `kernel/idt.c` defines a 256-entry IDT (16-byte gates): offset low/middle/high,
 selector `0x08`, IST index, flags `0x8E` (present, DPL 0, 64-bit interrupt
-gate). Vectors 0–31 are CPU exceptions, 32–47 are remapped PIC IRQs; the rest
+gate). Vectors 0-31 are CPU exceptions, 32-47 are remapped PIC IRQs; the rest
 are zeroed.
 
 Most gates use IST 0; double fault (8), NMI (2), and machine check (18) use IST
@@ -606,16 +606,16 @@ slots pointing to the dedicated stack.
 
 `kernel/interrupts.S` defines one stub per vector using `ISR_NOERR` (pushes a
 dummy error code and vector) or `ISR_ERR` (CPU already pushed an error code).
-`isr_common` saves `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `rbp`, `r8`–`r15`,
+`isr_common` saves `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `rbp`, `r8`-`r15`,
 passes the stack pointer to `isr_dispatch`, restores registers, drops the
 vector/error slots, and `iretq`s. `idt.h` mirrors this as `struct
 interrupt_frame`.
 
 ### 8.3 PIC, APIC, PIT, and keyboard
 
-The 8259 PIC is remapped to vectors 32–39 (master) and 40–47 (slave). Only
+The 8259 PIC is remapped to vectors 32-39 (master) and 40-47 (slave). Only
 IRQ0 (timer) and IRQ1 (keyboard) are unmasked (`0xFC` / `0xFF`). EOI goes to the
-slave for vectors ≥ 40, then always to the master. The local APIC is disabled
+slave for vectors >= 40, then always to the master. The local APIC is disabled
 via `IA32_APIC_BASE` so the legacy PIC delivery path works.
 
 PIT channel 0 uses command `0x36` (mode 3, lobyte/hibyte, binary) and divisor 0
@@ -660,7 +660,7 @@ HHDM (`bitmap_phys + hhdm_offset`). `kernel/pmm.c` keeps `top_adress`,
 
 1. Find the highest end among `LIMINE_MEMMAP_USABLE` entries.
 2. Compute `frame_count = top / 4096` and `bitmap_bytes = (frames + 7) / 8`.
-3. Place the bitmap at the first usable region ≥ 1 MiB large enough to hold it.
+3. Place the bitmap at the first usable region >= 1 MiB large enough to hold it.
 4. Mark every frame used, then clear bits for frames in usable regions
    (rounding the base up and the end down to frame boundaries, clamped to
    `frame_count`).
@@ -684,7 +684,7 @@ bool pmm_is_frame_free(uint64_t phys);
 void pmm_assert_consistent(void);   /* logs if cached count != bitmap count */
 ```
 
-The allocator is linear-scan, not thread-safe, and does not zero frames —
+The allocator is linear-scan, not thread-safe, and does not zero frames -
 callers (VMM page tables, heap, ELF loader, user stack) zero what they need.
 Frames are never returned by `kfree()`; the heap keeps them for reuse.
 
@@ -771,7 +771,7 @@ protection-change operation.
 2. Map the HHDM for memory types that must stay reachable: `USABLE`,
    `BOOTLOADER_RECLAIMABLE`, `EXECUTABLE_AND_MODULES`, `FRAMEBUFFER`, and ACPI
    types. `RESERVED` and `BAD_MEMORY` are skipped (one entry is ~12 GiB).
-3. Pre-populate kernel-half PML4 entries 256–511 with empty PDPTs so later
+3. Pre-populate kernel-half PML4 entries 256-511 with empty PDPTs so later
    shallow copies into user address spaces are stable.
 
 `kmain` switches to this PML4 with `cli; mov %cr3; sti`. Per-process PML4s are
@@ -812,7 +812,7 @@ The default archive holds `hello.txt`, `second.txt`, and compiled programs
 under `bin/`. The archive is read-only from the kernel's perspective;
 cellFS, the planned custom filesystem, will provide writable files.
 
-### 12.4 cellFS (CELL) — planned design
+### 12.4 cellFS (CELL) - planned design
 
 cellFS (also written CELL) is the project's own from-scratch filesystem for
 CORTEX_OS, chosen instead of ext2/ext4. Its primary design goal is KISS:
@@ -824,14 +824,14 @@ What is specified:
 - **Allocation unit:** a *cell* is 4096 bytes. Storage is managed through an
   allocation bitmap where each bitmap entry corresponds to one cell (the same
   bitmap idea the PMM uses for physical frames).
-- **Namespace:** hierarchical, not flat — v1 supports folders/directories.
+- **Namespace:** hierarchical, not flat - v1 supports folders/directories.
 - **Names:** maximum 16 bytes.
 - **Folders:** in v1 a folder is limited to a single cell (4096 bytes).
 - **File table entry:** stores the file's length in cells and its exact size
   in bytes.
 
 Exploratory idea (not a commitment): a "core document" format inspired by
-TempleOS HolyC documents — one simple text file able to embed images, code,
+TempleOS HolyC documents - one simple text file able to embed images, code,
 sound, and similar content.
 
 Deliberately **not specified** (do not assume any of these): on-disk layout
@@ -876,11 +876,11 @@ small.
 
 `syscall_init()` programs:
 
-- `EFER.SCE` — enable SYSCALL/SYSRET (LME/NXE preserved).
-- `MSR_STAR` — kernel CS/SS `0x08`/`0x10` on entry; `sysretq` returns to user
+- `EFER.SCE` - enable SYSCALL/SYSRET (LME/NXE preserved).
+- `MSR_STAR` - kernel CS/SS `0x08`/`0x10` on entry; `sysretq` returns to user
   CS/SS `0x23`/`0x1B`.
-- `MSR_LSTAR` — `syscall_entry`.
-- `MSR_SFMASK` — mask IF, DF, TF on entry (`0x700`).
+- `MSR_LSTAR` - `syscall_entry`.
+- `MSR_SFMASK` - mask IF, DF, TF on entry (`0x700`).
 
 ### 14.2 Assembly paths (`kernel/syscall_stubs.S`)
 
@@ -910,13 +910,13 @@ constraint in the user's inline asm because `syscall` overwrites it.
 | 0 | `exit` | exit code | does not return |
 | 1 | `putchar` | char value | 0 |
 | 2 | `write` | buffer, length | bytes written or -1 |
-| 3 | `open` | path | fd (0–7) or -1 |
+| 3 | `open` | path | fd (0-7) or -1 |
 | 4 | `read` | fd, buffer, length | bytes read (0 = EOF) or -1 |
 | 5 | `close` | fd | 0 or -1 |
 | 6 | `list` | index, buffer, length | path length or -1 |
 | 7 | `stat` | path, size pointer | 0 or -1 |
 | 8 | `mprotect` | addr, len, PROT_* flags | 0 or -1 |
-| 9 | `getchar` | — | next char, or -1 if none waiting |
+| 9 | `getchar` | - | next char, or -1 if none waiting |
 | 10 | `save` | fd, buffer, length | 0 or -1 |
 
 `getchar` polls the PS/2 keyboard queue and then COM1; `save` overwrites an
@@ -1029,7 +1029,7 @@ in both places.
 
 Unknown commands print an error. Editing is append/backspace only; arrow keys
 are ignored. Paths passed to `CAT`/`RUN` are case-sensitive. Programs can also
-list and read files themselves via syscalls 3–7 (`programs/ls.c`,
+list and read files themselves via syscalls 3-7 (`programs/ls.c`,
 `programs/cat.c`).
 
 ---
@@ -1040,60 +1040,60 @@ list and read files themselves via syscalls 3–7 (`programs/ls.c`,
 
 ```text
 Limine (BIOS)   or   efi_main (UEFI)
-        └── kmain
-              ├── serial_init
-              ├── base revision check
-              ├── gdt_init → gdt_load; TSS setup
-              ├── keyboard_init
-              ├── idt_init → pic_remap, idt_load, lapic_disable, sti
-              ├── dump_memmap
-              ├── pmm_init → frame test allocations
-              ├── kmalloc_init
-              ├── initrd_init (Limine module)
-              ├── copy framebuffer struct into .bss
-              ├── vmm_kernel_init → cli, mov cr3, sti
-              ├── syscall_init
-              ├── vmm mapping test and dumps
-              ├── PIT programming → boot screen → ~2 s wait
-              ├── console_init → status → prompt
-              ├── run_program("/bin/hello")   [USER_SELFTEST]
-              └── loop: keyboard_getchar / serial_poll / serial_getchar
-                        → console_input_char → hlt
+        `-- kmain
+              |-- serial_init
+              |-- base revision check
+              |-- gdt_init -> gdt_load; TSS setup
+              |-- keyboard_init
+              |-- idt_init -> pic_remap, idt_load, lapic_disable, sti
+              |-- dump_memmap
+              |-- pmm_init -> frame test allocations
+              |-- kmalloc_init
+              |-- initrd_init (Limine module)
+              |-- copy framebuffer struct into .bss
+              |-- vmm_kernel_init -> cli, mov cr3, sti
+              |-- syscall_init
+              |-- vmm mapping test and dumps
+              |-- PIT programming -> boot screen -> ~2 s wait
+              |-- console_init -> status -> prompt
+              |-- run_program("/bin/hello")   [USER_SELFTEST]
+              `-- loop: keyboard_getchar / serial_poll / serial_getchar
+                        -> console_input_char -> hlt
 ```
 
 ### 16.2 Interrupt-time flow
 
 ```text
-CPU/PIC → isrN → isr_common → isr_dispatch
-              ├── vector 0–31: exception_halt
-              │      ├── ring 3: rewrite frame → user_fault_return → shell
-              │      └── ring 0: serial panic → hlt
-              ├── IRQ0: ticks++
-              ├── IRQ1: keyboard_handle_scancode(inb(0x60))
-              └── EOI to PIC(s)
+CPU/PIC -> isrN -> isr_common -> isr_dispatch
+              |-- vector 0-31: exception_halt
+              |      |-- ring 3: rewrite frame -> user_fault_return -> shell
+              |      `-- ring 0: serial panic -> hlt
+              |-- IRQ0: ticks++
+              |-- IRQ1: keyboard_handle_scancode(inb(0x60))
+              `-- EOI to PIC(s)
 ```
 
 ### 16.3 Syscall-time flow
 
 ```text
 user program: syscall instruction
-  → syscall_entry (kernel stack, save regs)
-  → syscall_dispatch(num, a1, a2, a3, a4)
-      ├── validate/copy user pointers (vmm_translate walk)
-      └── syscall.h cases: write/open/read/close/list/stat/exit
-  → normal: sysretq back to user
-  → exit: restore kernel CR3/RSP, sti, ret to run_program caller
+  -> syscall_entry (kernel stack, save regs)
+  -> syscall_dispatch(num, a1, a2, a3, a4)
+      |-- validate/copy user pointers (vmm_translate walk)
+      `-- syscall.h cases: write/open/read/close/list/stat/exit
+  -> normal: sysretq back to user
+  -> exit: restore kernel CR3/RSP, sti, ret to run_program caller
 ```
 
 ### 16.4 Program lifecycle
 
 ```text
-shell RUN → run_program
-  → initrd_find → elf_present → vmm_create_address_space → process_init
-  → elf_load (PT_LOAD segments) → stack pages → argv image
-  → enter_ring3 → user main()
-  → exit syscall or fault → process_destroy → vmm_destroy_address_space
-  → print status → console_prompt
+shell RUN -> run_program
+  -> initrd_find -> elf_present -> vmm_create_address_space -> process_init
+  -> elf_load (PT_LOAD segments) -> stack pages -> argv image
+  -> enter_ring3 -> user main()
+  -> exit syscall or fault -> process_destroy -> vmm_destroy_address_space
+  -> print status -> console_prompt
 ```
 
 ---
@@ -1244,7 +1244,7 @@ stack or in a mapped ELF segment.
 
 ### `PMM: no space for bitmap!`
 
-No usable region ≥ 1 MiB was large enough. Try a larger `-m` value such as
+No usable region >= 1 MiB was large enough. Try a larger `-m` value such as
 `-m 256M`.
 
 ### `warning: no timer IRQ observed`
@@ -1313,14 +1313,14 @@ complex build systems, and generated code.
 - One user program at a time; no scheduler, multitasking, threads, or TLS.
 - No FPU/SSE context management or stack canaries.
 - User programs have no environment block (envp is a single NULL) and no
-  dynamic linker — they must be statically linked and freestanding.
+  dynamic linker - they must be statically linked and freestanding.
 - No file creation or persistence: `save` overwrites an existing initrd file
   in RAM only, and nothing is written to disk.
 
 ### Devices and I/O
 
 - PS/2 scancode set 1 only; extended keys are ignored.
-- No cellFS yet — the planned custom simple filesystem — and no persistent storage.
+- No cellFS yet - the planned custom simple filesystem - and no persistent storage.
 - No ACPI, APIC/IOAPIC, SMP, or networking.
 - No RTC or wall-clock time.
 
@@ -1402,13 +1402,13 @@ at `limine/LICENSE`.
 
 | Port | Device | Use |
 | --- | --- | --- |
-| `0x3F8`–`0x3FF` | COM1 | Serial data and control |
+| `0x3F8`-`0x3FF` | COM1 | Serial data and control |
 | `0x20` / `0x21` | PIC master | Command / data |
 | `0xA0` / `0xA1` | PIC slave | Command / data |
-| `0x40`–`0x43` | 8254 PIT | Channel 0 and command |
+| `0x40`-`0x43` | 8254 PIT | Channel 0 and command |
 | `0x60` | Keyboard controller | Scancode data port |
 | `0x80` | Unused I/O port | Short I/O delay (`io_wait`) |
-| `0xC0000080`–`0xC0000084` | MSRs | EFER, STAR, LSTAR, SFMASK (accessed with `rdmsr`/`wrmsr`, not I/O ports) |
+| `0xC0000080`-`0xC0000084` | MSRs | EFER, STAR, LSTAR, SFMASK (accessed with `rdmsr`/`wrmsr`, not I/O ports) |
 
 ---
 
@@ -1438,16 +1438,16 @@ at `limine/LICENSE`.
 | 19 | SIMD FP exception | `exception_halt` |
 | 20 | Virtualization exception | `exception_halt` |
 | 21 | Control protection | `exception_halt` |
-| 22–28 | Reserved | `exception_halt` |
+| 22-28 | Reserved | `exception_halt` |
 | 29 | VMM communication | `exception_halt` |
 | 30 | Security exception | `exception_halt` |
 | 31 | Reserved | `exception_halt` |
 | 32 | IRQ0 | PIT tick (`ticks++`) |
 | 33 | IRQ1 | Keyboard scancode decoding |
-| 34–39 | IRQ2–IRQ7 | Acknowledged, no device handler |
-| 40–47 | IRQ8–IRQ15 | Acknowledged, no device handler |
+| 34-39 | IRQ2-IRQ7 | Acknowledged, no device handler |
+| 40-47 | IRQ8-IRQ15 | Acknowledged, no device handler |
 
-Ring-3 exceptions vector 0–31 kill the user process via `user_fault_return`;
+Ring-3 exceptions vector 0-31 kill the user process via `user_fault_return`;
 kernel exceptions halt the system. Only IRQ0 and IRQ1 are unmasked.
 
 ---
