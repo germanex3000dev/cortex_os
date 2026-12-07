@@ -31,6 +31,8 @@ struct tar_header {
 
 static struct initrd_file files[INITRD_MAX_FILES];
 static uint64_t file_count;
+/* Writable capacity of each file: its data padded to a full tar block. */
+static uint64_t capacity[INITRD_MAX_FILES];
 
 static bool header_is_zero(const struct tar_header *h) {
   const uint8_t *p = (const uint8_t *)h;
@@ -169,6 +171,8 @@ uint64_t initrd_init(const void *data, uint64_t size) {
       normalise_path(f->path, sizeof(f->path), full);
       f->size = claimed;
       f->data = base + data_off;
+      capacity[file_count] =
+          ((claimed + TAR_BLOCK - 1) / TAR_BLOCK) * TAR_BLOCK;
 
       if (f->path[0] != '\0') {
         file_count++;
@@ -186,9 +190,9 @@ uint64_t initrd_init(const void *data, uint64_t size) {
   return file_count;
 }
 
-const struct initrd_file *initrd_find(const char *path) {
+static int find_index(const char *path) {
   if (path == NULL) {
-    return NULL;
+    return -1;
   }
 
   while (*path == '/' || (path[0] == '.' && path[1] == '/')) {
@@ -200,7 +204,7 @@ const struct initrd_file *initrd_find(const char *path) {
   }
 
   if (*path == '\0') {
-    return NULL;
+    return -1;
   }
 
   for (uint64_t i = 0; i < file_count; i++) {
@@ -211,11 +215,31 @@ const struct initrd_file *initrd_find(const char *path) {
       b++;
     }
     if (*a == '\0' && *b == '\0') {
-      return &files[i];
+      return (int)i;
     }
   }
 
-  return NULL;
+  return -1;
+}
+
+const struct initrd_file *initrd_find(const char *path) {
+  int i = find_index(path);
+  return i < 0 ? NULL : &files[i];
+}
+
+int initrd_write(const char *path, const void *buf, uint64_t len) {
+  int i = find_index(path);
+  if (i < 0 || len > capacity[i]) {
+    return -1;
+  }
+
+  uint8_t *dst = (uint8_t *)files[i].data;
+  const uint8_t *src = (const uint8_t *)buf;
+  for (uint64_t j = 0; j < len; j++) {
+    dst[j] = src[j];
+  }
+  files[i].size = len;
+  return 0;
 }
 
 uint64_t initrd_count(void) { return file_count; }

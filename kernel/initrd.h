@@ -29,6 +29,10 @@ uint64_t initrd_init(const void *data, uint64_t size);
 /* Look up a file by path (leading '/' and "./" are ignored). */
 const struct initrd_file *initrd_find(const char *path);
 
+/* Overwrite an initrd file in place (up to its 512-byte archive block).
+ * Returns 0 on success, -1 if the path is unknown or len is too large. */
+int initrd_write(const char *path, const void *buf, uint64_t len);
+
 /* Directory-style access for the shell `ls` command. */
 uint64_t initrd_count(void);
 const struct initrd_file *initrd_at(uint64_t index);
