@@ -23,8 +23,7 @@
 
         LIMINE = "${pkgs.limine}/bin/limine";
         LIMINE_DATA = "${pkgs.limine}/share/limine";
-        OVMF_CODE = "${pkgs.OVMF.fd}/FV/OVMF_CODE.fd";
-        OVMF_VARS = "${pkgs.OVMF.fd}/FV/OVMF_VARS.fd";
+        OVMF_DIR = "${pkgs.OVMF.fd}/FV";
       };
     };
 }
