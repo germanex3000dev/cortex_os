@@ -3,6 +3,7 @@ LD          := ld
 XORRISO     := xorriso
 LIMINE      ?= limine/limine
 LIMINE_DATA ?= limine
+OVMF_DIR    ?= /usr/share/OVMF
 
 BUILD   := build
 ISO_DIR := $(BUILD)/iso
@@ -129,24 +130,21 @@ $(ISO): $(KERNEL) limine.conf initrd.tar $(ESP_IMG) | $(BUILD)
 run: $(ISO)
 	qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
 
-OVMF_DIR  ?= /usr/share/OVMF
-OVMF_CODE ?= $(OVMF_DIR)/OVMF_CODE_4M.fd
-OVMF_VARS ?= $(OVMF_DIR)/OVMF_VARS_4M.fd
 
 run-uefi: $(ISO)
-	cp $(OVMF_VARS) $(BUILD)/OVMF_VARS.fd
+	cp $(OVMF_DIR)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS.fd
 	chmod u+w $(BUILD)/OVMF_VARS.fd
 	qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d -serial stdio \
-		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
 
 # Headless UEFI smoke test via serial.
 test-uefi: $(ISO)
-	cp $(OVMF_VARS) $(BUILD)/OVMF_VARS.fd
+	cp $(OVMF_DIR)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS.fd
 	chmod u+w $(BUILD)/OVMF_VARS.fd
 	timeout 30 qemu-system-x86_64 -machine q35 -m 256M -cdrom $(ISO) -boot d \
 		-display none -serial stdio \
-		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
 
 clean:
