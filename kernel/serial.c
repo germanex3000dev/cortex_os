@@ -34,8 +34,11 @@ void serial_init(void) {
 void serial_poll(void) {
     /* Check for received data on COM1. */
     uint8_t lsr = inb(0x3F8 + 5);
-    if ((lsr & 0x01) == 0) {
-        return; /* no data */
+    /* Machines with no UART at COM1 read 0xFF (floating ISA bus); 0x00 means
+     * the port is not ready. Both must not be mistaken for "data available",
+     * otherwise programs reading input get an endless stream of 0xFF bytes. */
+    if (lsr == 0x00 || lsr == 0xFF || (lsr & 0x01) == 0) {
+        return; /* no port or no data */
     }
     uint8_t c = inb(0x3F8 + 0);
     uint8_t next = (rx_head + 1) % 256;
