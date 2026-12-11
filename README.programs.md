@@ -10,6 +10,7 @@ cat /hello.txt              print a file (shell built-in)
 run /bin/hello              run an ELF program
 run /bin/cat /hello.txt     run a program with arguments
 run /bin/edit               edit /notes.txt (ESC saves and quits)
+run /bin/asmfetch           print system information as raw text
 ```
 
 Programs can also read the initrd themselves with the `open`/`read`/`close`
@@ -31,6 +32,24 @@ movement, scrollback, or undo. The buffer is 512 bytes and `.bss`, so it adds
 zero bytes to the executable. Saving overwrites the file's tar block in RAM;
 it is lost on reboot. Type `ESC` (not Ctrl-D) because the OS keyboard map has
 no Ctrl combinations.
+
+## System info
+
+`programs/asmfetch.S` is the CORTEX_OS port of the Linux `asmfetch`: pure
+assembly, no logo, just raw text. It uses `sysinfo` (11), which fills a fixed
+104-byte struct:
+
+```
+offset 0   ticks        PIT ticks since boot
+offset 8   frames_total 4 KiB frames tracked by the PMM
+offset 16  frames_free  free frames
+offset 24  kernel[32]   "CORTEX_OS"
+offset 56  cpu[48]      CPU brand from cpuid, or "x86-64"
+```
+
+`run /bin/asmfetch` prints a user/host line, OS, kernel, uptime, memory
+(used / total MiB) and CPU. It is about 571 bytes. The struct is defined in
+both `kernel/syscall.h` and `programs/lib/sys.h` (`sys_sysinfo()` for C).
 
 ## Add a new program
 
@@ -63,6 +82,7 @@ in inline asm (otherwise the compiler may only set it once before a loop).
 | 8 | `mprotect` | addr, len, PROT_* flags            | 0 or -1                       |
 | 9 | `getchar` | -                                  | next char, or -1 if none      |
 | 10 | `save`   | fd, buffer, length                  | 0 or -1                       |
+| 11 | `sysinfo`| buffer, size                       | 0 or -1                       |
 
 Use the inline helpers in `programs/lib/sys.h`:
 

@@ -88,7 +88,7 @@ Implemented:
   translation lookups, and per-process address spaces
 - ELF64 program loader with `PT_LOAD` mapping and `.bss` handling
 - Tar initramfs parser and file syscalls backed by it
-- SYSCALL/SYSRET user mode with 10 syscalls, an 8-entry fd table per process,
+- SYSCALL/SYSRET user mode with 11 syscalls, an 8-entry fd table per process,
   and `argc`/`argv` on the initial user stack
 - Framebuffer rendering with 16/24/32-bpp support
 - Boot screen with a two-second delay and a full-screen text console
@@ -245,6 +245,7 @@ cortex_os/
 |   |-- ls.c                 # example program (uses list/stat syscalls)
 |   |-- cat.c                # example program (uses open/read/close syscalls)
 |   |-- edit.S               # 288-byte assembly editor (getchar/save)
+|   |-- asmfetch.S           # raw-text system info port (sysinfo)
 |   `-- lib/sys.h            # syscall wrappers and string helpers
 |-- initrd/                  # source files packed into the initramfs
 |   |-- hello.txt
@@ -918,6 +919,12 @@ constraint in the user's inline asm because `syscall` overwrites it.
 | 8 | `mprotect` | addr, len, PROT_* flags | 0 or -1 |
 | 9 | `getchar` | - | next char, or -1 if none waiting |
 | 10 | `save` | fd, buffer, length | 0 or -1 |
+| 11 | `sysinfo` | buffer, size | 0 or -1 |
+
+`sysinfo` copies a fixed 104-byte `struct cortex_sysinfo` (ticks, PMM frame
+counts, kernel name, CPU brand from `cpuid`) into the user buffer. The layout
+is shared with `programs/lib/sys.h` and is also used directly by the assembly
+`asmfetch` port.
 
 `getchar` polls the PS/2 keyboard queue and then COM1; `save` overwrites an
 open initrd file in memory (up to its 512-byte tar block). `putchar('\b')`
@@ -1080,7 +1087,8 @@ user program: syscall instruction
   -> syscall_entry (kernel stack, save regs)
   -> syscall_dispatch(num, a1, a2, a3, a4)
       |-- validate/copy user pointers (vmm_translate walk)
-      `-- syscall.h cases: write/open/read/close/list/stat/exit
+      `-- syscall.h cases (exit/putchar/write/open/read/close/list/
+          stat/mprotect/getchar/save/sysinfo)
   -> normal: sysretq back to user
   -> exit: restore kernel CR3/RSP, sti, ret to run_program caller
 ```

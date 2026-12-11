@@ -54,13 +54,15 @@ subsystems.
 - **Basic 4-level paging** with `vmm_map()` / `vmm_unmap()` for 4 KiB pages,
   on-demand page-table allocation, TLB invalidation, and per-process address
   spaces
-- **SYSCALL/SYSRET user mode**: ring 3 programs, 10 syscalls
+- **SYSCALL/SYSRET user mode**: ring 3 programs, 11 syscalls
   (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`,
-  `mprotect`, `getchar`, `save`), a kernel syscall stack, and fault isolation
-  (a faulting program is killed instead of halting the kernel)
+  `mprotect`, `getchar`, `save`, `sysinfo`), a kernel syscall stack, and fault
+  isolation (a faulting program is killed instead of halting the kernel)
 - **A 288-byte editor**: `programs/edit.S` is a freestanding assembly program
   that opens an initrd file, echoes typed text, handles Backspace, and saves
   with ESC - no libc and no crt0
+- **A raw-text `asmfetch` port**: `programs/asmfetch.S` prints OS, uptime,
+  memory and CPU from a single `sysinfo` syscall, without a logo or libc
 - **User programs with arguments**: `argc`/`argv` are placed on the initial
   user stack; `programs/cat.c` and `programs/ls.c` use the file syscalls
 - **ELF64 program loader** that maps `PT_LOAD` segments of `programs/*.c`
@@ -261,6 +263,7 @@ EXAMPLES
   RUN /bin/hello
   RUN /bin/cat /hello.txt
   RUN /bin/edit
+  RUN /bin/asmfetch
 ```
 
 Type in the console with the keyboard. `Backspace` edits the current line,
