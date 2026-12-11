@@ -173,6 +173,12 @@ Fedora:
 sudo dnf install gcc make xorriso mtools qemu-system-x86 edk2-ovmf gdb
 ```
 
+Nix package manager:
+
+```bash
+nix develop --extra-experimental-features "nix-command flakes"
+```
+
 The `run-uefi` target uses this firmware path:
 
 ```text
@@ -181,7 +187,7 @@ The `run-uefi` target uses this firmware path:
 
 and copies `/usr/share/OVMF/OVMF_VARS_4M.fd` into `build/` (the code image is
 read-only, so a writable variable store is needed). If your distribution stores
-OVMF elsewhere, update `OVMF_DIR` in the `Makefile`.
+OVMF elsewhere, set the `OVMF_DIR` environment variable.
 
 ### 2.3 Repository-provided Limine files
 
@@ -254,7 +260,9 @@ cortex_os/
 |-- limine/                  # vendored Limine source and binaries
 |-- old/                     # original 16-bit real-mode experiments
 |-- build/                   # generated build output, git-ignored
-`-- .gitignore               # ignores build/ and *.o
+|-- .gitignore               # ignores build/ and *.o
+|-- flake.nix                # optionally get dependencies via Nix
+`-- flake.lock               # pins Nix's packages
 ```
 
 The `old/` directory is not compiled. It preserves the earlier BIOS boot-sector
