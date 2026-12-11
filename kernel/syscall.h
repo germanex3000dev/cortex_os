@@ -17,6 +17,18 @@
 #define SYSCALL_MPROTECT 8
 #define SYSCALL_GETCHAR  9
 #define SYSCALL_SAVE     10
+#define SYSCALL_SYSINFO  11
+
+/* Data returned by sysinfo(11). Fixed layout so assembly programs can use it. */
+#define SYSINFO_KERNEL_LEN 32
+#define SYSINFO_CPU_LEN    48
+struct cortex_sysinfo {
+  uint64_t ticks;                     /* PIT ticks since boot */
+  uint64_t frames_total;              /* 4 KiB frames tracked by the PMM */
+  uint64_t frames_free;
+  char kernel[SYSINFO_KERNEL_LEN];
+  char cpu[SYSINFO_CPU_LEN];
+};
 
 /* User-visible protection flags for mprotect (addr, len, prot).  SYSTEM
  * mappings always keep PTE_USER; the kernel clears it only for PROT_NONE. */

@@ -164,6 +164,60 @@ static int user_path(uint64_t uaddr) {
   return -1; /* path too long */
 }
 
+/* Only pass characters the console can render or act on to user programs.
+ * Without this, a stray byte on COM1 becomes an echoed '?' in an editor. */
+static bool input_char_ok(uint8_t c) {
+  return c == '\b' || c == '\t' || c == '\n' || c == 27 ||
+         (c >= 32 && c <= 126);
+}
+
+/* ---- system information ------------------------------------------------- */
+
+static void sys_str_copy(char *dst, uint64_t cap, const char *src) {
+  uint64_t i = 0;
+  while (i + 1 < cap && src[i] != '\0') {
+    dst[i] = src[i];
+    i++;
+  }
+  dst[i] = '\0';
+}
+
+/* CPU brand string via cpuid leaves 0x80000002..4 (48 bytes). */
+static void sys_cpu_brand(char *dst, uint64_t cap) {
+  uint32_t eax, ebx, ecx, edx;
+  __asm__ volatile("cpuid" : "=a"(eax) : "a"(0x80000000u), "c"(0));
+  if (eax < 0x80000004u) {
+    sys_str_copy(dst, cap, "x86-64");
+    return;
+  }
+
+  uint32_t *out = (uint32_t *)dst;
+  for (uint32_t leaf = 0x80000002u; leaf <= 0x80000004u; leaf++) {
+    __asm__ volatile("cpuid"
+                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(leaf), "c"(0));
+    *out++ = eax;
+    *out++ = ebx;
+    *out++ = ecx;
+    *out++ = edx;
+  }
+  dst[cap - 1] = '\0';
+
+  /* Brand strings often start with spaces; strip them. */
+  uint64_t i = 0;
+  while (i < cap - 1 && dst[i] == ' ') {
+    i++;
+  }
+  if (i != 0) {
+    uint64_t j = 0;
+    while (i + j < cap - 1) {
+      dst[j] = dst[i + j];
+      j++;
+    }
+    dst[j] = '\0';
+  }
+}
+
 /* ---- syscall_dispatch --------------------------------------------------- */
 
 uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
@@ -304,11 +358,11 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
   case SYSCALL_GETCHAR: {
     /* Non-blocking: PS/2 queue first, then the polled serial port. */
     char c;
-    if (keyboard_getchar(&c)) {
+    if (keyboard_getchar(&c) && input_char_ok((uint8_t)c)) {
       return (uint64_t)(unsigned char)c;
     }
     serial_poll();
-    if (serial_getchar(&c)) {
+    if (serial_getchar(&c) && input_char_ok((uint8_t)c)) {
       return (uint64_t)(unsigned char)c;
     }
     return (uint64_t)-1;
@@ -322,6 +376,19 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
       return (uint64_t)-1;
     }
     return (uint64_t)(int64_t)process_save(fd, sys_scratch, arg3);
+  }
+
+  case SYSCALL_SYSINFO: {
+    struct cortex_sysinfo info;
+    info.ticks = timer_ticks();
+    info.frames_total = pmm_total_frames();
+    info.frames_free = pmm_free_count();
+    sys_str_copy(info.kernel, sizeof(info.kernel), "CORTEX_OS");
+    sys_cpu_brand(info.cpu, sizeof(info.cpu));
+    if (arg2 < sizeof(info) || copy_to_user(arg1, &info, sizeof(info)) != 0) {
+      return (uint64_t)-1;
+    }
+    return 0;
   }
 
   default:

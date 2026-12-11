@@ -21,6 +21,18 @@
 #define SYS_MPROTECT 8 /* int sys_mprotect(void *addr, uint64_t len, int prot) */
 #define SYS_GETCHAR 9  /* long sys_getchar(void)                            */
 #define SYS_SAVE    10 /* int sys_save(int fd, const void *buf, uint64_t len)       */
+#define SYS_SYSINFO 11 /* int sys_sysinfo(struct cortex_sysinfo *info)               */
+
+/* Fixed layout shared with kernel/syscall.h (also usable from assembly). */
+#define SYSINFO_KERNEL_LEN 32
+#define SYSINFO_CPU_LEN    48
+struct cortex_sysinfo {
+  uint64_t ticks;
+  uint64_t frames_total;
+  uint64_t frames_free;
+  char kernel[SYSINFO_KERNEL_LEN];
+  char cpu[SYSINFO_CPU_LEN];
+};
 
 /* Protection flags for sys_mprotect. */
 #define PROT_NONE 0
@@ -125,6 +137,15 @@ static inline int sys_save(int fd, const void *buf, uint64_t len) {
   __asm__ volatile("syscall"
                    : "=a"(ret)
                    : "a"((uint64_t)SYS_SAVE), "D"((long)fd), "S"(buf), "d"(len)
+                   : "rcx", "r11", "memory");
+  return (int)ret;
+}
+
+static inline int sys_sysinfo(struct cortex_sysinfo *info) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_SYSINFO), "D"(info), "S"(sizeof(*info))
                    : "rcx", "r11", "memory");
   return (int)ret;
 }
