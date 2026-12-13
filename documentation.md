@@ -245,14 +245,19 @@ cortex_os/
 |   |-- main.c               # custom UEFI bootloader
 |   `-- uefi.h               # minimal UEFI types and protocols
 |-- programs/
-|   |-- crt0.S               # user _start -> main(argc, argv)
-|   |-- linker.ld            # user ELF layout at 0x400000
-|   |-- hello.c              # example program (prints arguments)
-|   |-- ls.c                 # example program (uses list/stat syscalls)
-|   |-- cat.c                # example program (uses open/read/close syscalls)
-|   |-- edit.S               # 288-byte assembly editor (getchar/save)
-|   |-- asmfetch.S           # raw-text system info port (sysinfo)
-|   `-- lib/sys.h            # syscall wrappers and string helpers
+|   |-- crt0.S               # user _start -> main(argc, argv) (shared)
+|   |-- linker.ld            # user ELF layout at 0x400000 (shared)
+|   |-- lib/sys.h            # syscall wrappers and string helpers (shared)
+|   |-- c/
+|   |   |-- hello.c          # example program (prints arguments)
+|   |   |-- ls.c             # example program (uses list/stat syscalls)
+|   |   |-- cat.c            # example program (uses open/read/close syscalls)
+|   |   |-- nullfault.c      # NULL-pointer dereference test
+|   |   |-- prot.c           # memory protection test
+|   |   `-- protfault.c      # protection fault test
+|   `-- asm/
+|       |-- edit.S           # 288-byte assembly editor (getchar/save)
+|       `-- asmfetch.S       # raw-text system info port (sysinfo)
 |-- initrd/                  # source files packed into the initramfs
 |   |-- hello.txt
 |   |-- notes.txt
@@ -337,8 +342,9 @@ PROG_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra \
 ```
 
 They are linked with `-T programs/linker.ld -z max-page-size=0x1000` together
-with `programs/crt0.S`. `programs/*.c` is discovered with `$(wildcard ...)`, so
-adding a file to that directory is enough to build it.
+with `programs/crt0.S`. C sources under `programs/c/` and assembly sources under
+`programs/asm/` are discovered with `$(wildcard ...)`, so adding a file to
+either directory is enough to build it.
 
 ### 4.3 Object files
 
@@ -358,7 +364,8 @@ rebuilds all C objects.
 
 ### 4.4 Initramfs and ESP construction
 
-1. Every `programs/*.c` is compiled to `build/programs/<name>`.
+1. C sources under `programs/c/` and assembly sources under `programs/asm/`
+   are compiled to `build/programs/<name>`.
 2. `build/initrd_stage/` is populated from `initrd/` plus the compiled programs
    under `bin/`.
 3. `tar --format=ustar -cf initrd.tar -C build/initrd_stage .` creates the
@@ -1044,8 +1051,8 @@ in both places.
 
 Unknown commands print an error. Editing is append/backspace only; arrow keys
 are ignored. Paths passed to `CAT`/`RUN` are case-sensitive. Programs can also
-list and read files themselves via syscalls 3-7 (`programs/ls.c`,
-`programs/cat.c`).
+list and read files themselves via syscalls 3-7 (`programs/c/ls.c`,
+`programs/c/cat.c`).
 
 ---
 
@@ -1299,8 +1306,9 @@ complex build systems, and generated code.
 
 ### Adding a new user program
 
-1. Add `programs/foo.c` with `int main(int argc, char **argv)`.
-2. Use `programs/lib/sys.h` for syscalls.
+1. Add `programs/c/foo.c` (C) or `programs/asm/foo.S` (assembly) with
+   `int main(int argc, char **argv)`.
+2. Use `programs/lib/sys.h` for syscalls (C only; asm uses raw syscalls).
 3. Run `make`; the program is built and added to `initrd.tar` as `bin/foo`.
 4. Boot and type `run /bin/foo`.
 

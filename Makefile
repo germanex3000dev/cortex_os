@@ -36,17 +36,18 @@ OBJS    := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
 
 EFI_OBJS := $(BUILD)/efi_main.o
 
-# Userspace programs: every programs/*.c becomes bin/<name> in the initrd.
+# Userspace programs: C sources live in programs/c/, assembly in programs/asm/.
+# Each becomes bin/<name> in the initrd.
 PROG_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra \
                -ffreestanding -fno-stack-protector -fno-pic -fno-pie -no-pie \
                -mno-red-zone -nostdlib -Iprograms/lib
-PROG_SRCS   := $(wildcard programs/*.c)
-PROG_ASMS   := $(filter-out programs/crt0.S,$(wildcard programs/*.S))
-PROGRAMS    := $(patsubst programs/%.c,$(BUILD)/programs/%,$(PROG_SRCS))
-PROGRAMS    += $(patsubst programs/%.S,$(BUILD)/programs/%,$(PROG_ASMS))
-PROG_CRT0   := $(BUILD)/programs/crt0.o
+PROG_C_SRCS   := $(wildcard programs/c/*.c)
+PROG_ASM_SRCS := $(wildcard programs/asm/*.S)
+PROGRAMS      := $(patsubst programs/c/%.c,$(BUILD)/programs/%,$(PROG_C_SRCS))
+PROGRAMS      += $(patsubst programs/asm/%.S,$(BUILD)/programs/%,$(PROG_ASM_SRCS))
+PROG_CRT0     := $(BUILD)/programs/crt0.o
 PROG_ASM_LDFLAGS := -s -N $(shell $(LD) --help 2>/dev/null | grep -q no-warn-rwx-segments && echo --no-warn-rwx-segments)
-INITRD_STAGE := $(BUILD)/initrd_stage
+INITRD_STAGE  := $(BUILD)/initrd_stage
 
 .PHONY: all clean run run-uefi test-uefi
 
@@ -76,13 +77,14 @@ $(BUILD)/programs:
 $(PROG_CRT0): programs/crt0.S | $(BUILD)/programs
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
-$(BUILD)/programs/%: programs/%.c $(PROG_CRT0) programs/linker.ld programs/lib/sys.h | $(BUILD)/programs
+# C programs: compiled with crt0 + user linker script.
+$(BUILD)/programs/%: programs/c/%.c $(PROG_CRT0) programs/linker.ld programs/lib/sys.h | $(BUILD)/programs
 	$(CC) $(PROG_CFLAGS) -T programs/linker.ld -z max-page-size=0x1000 \
 		-o $@ $(PROG_CRT0) $<
 
 # Hand-written assembly programs: mini-style single RWX PT_LOAD, no crt0.
 # .bss is NOBITS, so the edit buffer costs no bytes in the ELF file.
-$(BUILD)/programs/%: programs/%.S | $(BUILD)/programs
+$(BUILD)/programs/%: programs/asm/%.S | $(BUILD)/programs
 	$(AS) --64 -o $(BUILD)/programs/$*.o $<
 	$(LD) $(PROG_ASM_LDFLAGS) -o $@ $(BUILD)/programs/$*.o
 	@strip --strip-section-headers $@ 2>/dev/null || true

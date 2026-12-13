@@ -14,11 +14,11 @@ run /bin/asmfetch           print system information as raw text
 ```
 
 Programs can also read the initrd themselves with the `open`/`read`/`close`
-syscalls - `programs/cat.c` and `programs/ls.c` are working examples.
+syscalls - `programs/c/cat.c` and `programs/c/ls.c` are working examples.
 
 ## The tiny editor
 
-`programs/edit.S` is a 288-byte ELF64 editor built from hand-written assembly
+`programs/asm/edit.S` is a 288-byte ELF64 editor built from hand-written assembly
 (no crt0, no libc). It prints the file it opens, echoes what you type, handles
 Backspace, and saves on **ESC**:
 
@@ -35,7 +35,7 @@ no Ctrl combinations.
 
 ## System info
 
-`programs/asmfetch.S` is the CORTEX_OS port of the Linux `asmfetch`: pure
+`programs/asm/asmfetch.S` is the CORTEX_OS port of the Linux `asmfetch`: pure
 assembly, no logo, just raw text. It uses `sysinfo` (11), which fills a fixed
 104-byte struct:
 
@@ -53,13 +53,15 @@ both `kernel/syscall.h` and `programs/lib/sys.h` (`sys_sysinfo()` for C).
 
 ## Add a new program
 
-1. Create `programs/myprog.c` with an `int main(int argc, char **argv)` using
-   `programs/lib/sys.h`. `argc`/`argv` are filled in by the kernel from the
-   shell command line (argv[0] is the program path).
-2. Run `make` - the Makefile auto-discovers `programs/*.c` and `programs/*.S`
-   (except `crt0.S`), builds each to `build/programs/<name>`, and adds it to
-   the initrd as `bin/<name>`. C programs use `crt0.S` and `programs/linker.ld`;
-   assembly programs may link with `ld -s -N` for a minimal image.
+1. Create `programs/c/myprog.c` (C) or `programs/asm/myprog.S` (assembly) with
+   `int main(int argc, char **argv)` using `programs/lib/sys.h` (C only).
+   `argc`/`argv` are filled in by the kernel from the shell command line
+   (argv[0] is the program path).
+2. Run `make` - the Makefile auto-discovers `programs/c/*.c` and
+   `programs/asm/*.S` (except `crt0.S`), builds each to
+   `build/programs/<name>`, and adds it to the initrd as `bin/<name>`. C
+   programs use `crt0.S` and `programs/linker.ld`; assembly programs link with
+   `ld -s -N` for a minimal image.
 3. Boot the OS and type `run /bin/myprog arg1 arg2`.
 
 ## Syscall ABI

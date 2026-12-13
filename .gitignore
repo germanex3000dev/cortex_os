@@ -3,3 +3,4 @@ build/
 *.txt
 !initrd/notes.txt
 old/
+initrd.tar

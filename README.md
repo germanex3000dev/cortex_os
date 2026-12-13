@@ -5,7 +5,12 @@
 >This shit is sooooo much pain. I feel like I'm frying my braincells
 
 Don't use this shit. You can't even install it yet, it has no real "programs", 
-and no real functioning shell 
+and no real functioning shell
+
+So I just made the codebase a little cleaner. I'm probably going to take a break for a while 
+And the docs were updated by AI, but don't worry, I checked the work. 
+
+Anyways, have a nice day
 
 ---
 EMDASHEMDASHEMDASHEMDASH
@@ -58,15 +63,15 @@ subsystems.
   (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`,
   `mprotect`, `getchar`, `save`, `sysinfo`), a kernel syscall stack, and fault
   isolation (a faulting program is killed instead of halting the kernel)
-- **A 288-byte editor**: `programs/edit.S` is a freestanding assembly program
+- **A 288-byte editor**: `programs/asm/edit.S` is a freestanding assembly program
   that opens an initrd file, echoes typed text, handles Backspace, and saves
   with ESC - no libc and no crt0
-- **A raw-text `asmfetch` port**: `programs/asmfetch.S` prints OS, uptime,
+- **A raw-text `asmfetch` port**: `programs/asm/asmfetch.S` prints OS, uptime,
   memory and CPU from a single `sysinfo` syscall, without a logo or libc
 - **User programs with arguments**: `argc`/`argv` are placed on the initial
-  user stack; `programs/cat.c` and `programs/ls.c` use the file syscalls
-- **ELF64 program loader** that maps `PT_LOAD` segments of `programs/*.c`
-  executables into a user address space
+  user stack; `programs/c/cat.c` and `programs/c/ls.c` use the file syscalls
+- **ELF64 program loader** that maps `PT_LOAD` segments of user programs
+  into a user address space
 - **tar initramfs**: a read-only ustar archive passed as a Limine module and
   parsed in memory, with shell commands to list, print, and run files
 - **Boot splash screen** that displays for about two seconds
