@@ -191,6 +191,43 @@ void kfree(void *ptr) {
   reclaim_empty_pages();
 }
 
+void *krealloc(void *ptr, size_t new_size) {
+  if (ptr == NULL) {
+    return kmalloc(new_size);
+  }
+  if (new_size == 0) {
+    kfree(ptr);
+    return NULL;
+  }
+
+  struct km_block *b =
+      (struct km_block *)((uint8_t *)ptr - sizeof(struct km_block));
+  if (b->magic != KM_MAGIC) {
+    serial_write("KMALLOC: bad realloc\n");
+    return NULL;
+  }
+
+  uint64_t need = align_up((uint64_t)new_size, KM_ALIGN);
+  if (need <= b->size) {
+    return ptr; /* shrinking or same size: keep the block */
+  }
+
+  void *fresh = kmalloc(new_size);
+  if (fresh == NULL) {
+    return NULL; /* original block is untouched */
+  }
+
+  /* Copy the old payload. b->size is the old payload size. */
+  uint8_t *src = (uint8_t *)ptr;
+  uint8_t *dst = (uint8_t *)fresh;
+  for (uint64_t i = 0; i < b->size; i++) {
+    dst[i] = src[i];
+  }
+
+  kfree(ptr);
+  return fresh;
+}
+
 uint64_t kmalloc_used(void) { return g_used; }
 
 uint64_t kmalloc_free_bytes(void) {
