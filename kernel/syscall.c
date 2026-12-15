@@ -64,6 +64,11 @@ static void wrmsr(uint32_t msr, uint64_t value) {
                      "d"((uint32_t)(value >> 32)));
 }
 
+/* Bit 63 of a PTE only means "no-execute" when EFER.NXE is set. */
+static bool nx_enabled(void) {
+  return (rdmsr(MSR_EFER) & EFER_NXE) != 0;
+}
+
 void syscall_init(void) {
   uint64_t efer = rdmsr(MSR_EFER);
   serial_write("SYSCALL: EFER before: ");
@@ -116,6 +121,33 @@ static int user_range_ok(uint64_t vaddr, uint64_t len, bool for_write) {
     uint64_t flags;
     if (vmm_translate(page, &phys, &flags) != VMM_OK ||
         (flags & PTE_USER) == 0 || (for_write && (flags & PTE_WRITABLE) == 0)) {
+      return -1;
+    }
+    if (page == last) {
+      break;
+    }
+  }
+  return 0;
+}
+
+/* Like user_range_ok, but only requires the pages to be present and inside
+ * user space.  mprotect uses this so a page made PROT_NONE (PTE_USER cleared)
+ * can later be restored; the caller has already bounded the range. */
+static int user_range_mapped(uint64_t vaddr, uint64_t len) {
+  if (len == 0) {
+    return -1;
+  }
+  if (vaddr >= USER_VMA_LIMIT || len > USER_VMA_LIMIT ||
+      vaddr + len < vaddr || vaddr + len > USER_VMA_LIMIT) {
+    return -1;
+  }
+
+  uint64_t first = vaddr & ~(PAGE_SIZE - 1);
+  uint64_t last = (vaddr + len - 1) & ~(PAGE_SIZE - 1);
+  for (uint64_t page = first;; page += PAGE_SIZE) {
+    uint64_t phys;
+    uint64_t flags;
+    if (vmm_translate(page, &phys, &flags) != VMM_OK) {
       return -1;
     }
     if (page == last) {
@@ -330,7 +362,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     if ((addr & (PAGE_SIZE - 1)) != 0 || (len & (PAGE_SIZE - 1)) != 0 ||
         len == 0 || addr >= USER_VMA_LIMIT || len > USER_VMA_LIMIT ||
         addr + len < addr || addr + len > USER_VMA_LIMIT ||
-        user_range_ok(addr, len, false) != 0) {
+        user_range_mapped(addr, len) != 0) {
       return (uint64_t)-1;
     }
 
@@ -338,7 +370,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     if ((prot & PROT_WRITE) != 0) {
       leaf |= PTE_WRITABLE;
     }
-    if ((prot & PROT_EXEC) == 0) {
+    if ((prot & PROT_EXEC) == 0 && nx_enabled()) {
       leaf |= PTE_NX;
     }
     if (prot == PROT_NONE) {

@@ -169,7 +169,19 @@ int elf_load(uint64_t pml4, const void *image, uint64_t size,
           return -1;
         }
       } else {
-        (void)existing_flags;
+        /* Segments can share a page.  Merge permissions so the page stays
+         * writable if any segment needs it, and executable if any segment is
+         * executable (NX only when every segment forbids exec). */
+        uint64_t merged =
+            leaf_flags | (existing_flags & (PTE_WRITABLE | PTE_USER));
+        merged &= ~PTE_NX;
+        if ((leaf_flags & PTE_NX) != 0 && (existing_flags & PTE_NX) != 0) {
+          merged |= PTE_NX;
+        }
+        if (vmm_protect_in(pml4, page, merged) != VMM_OK) {
+          serial_write("ELF: failed to update page flags\n");
+          return -1;
+        }
         phys = existing_phys;
       }
 

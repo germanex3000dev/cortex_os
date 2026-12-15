@@ -100,7 +100,7 @@ subsystems.
 | Serial console | COM1, `0x3F8`, 38400 baud, 8N1 |
 | Memory model | Bootloader-provided HHDM + bitmap PMM + tiny kernel heap |
 | Virtual memory | `vmm_map()` / `vmm_unmap()` for 4 KiB pages, per-process PML4s, ELF loading |
-| User ABI | SYSCALL/SYSRET, 8 syscalls, argc/argv, initrd file descriptors |
+| User ABI | SYSCALL/SYSRET, 11 syscalls, argc/argv, initrd file descriptors |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
 | Keyboard | PS/2 scancode set 1 via IRQ1, 128-byte input queue |
@@ -484,9 +484,11 @@ missing:
 - [x] Interactive keyboard input and shell commands
 - [x] tar initramfs parsed in memory
 - [x] ELF64 program loader with `.bss` and NX handling
-- [x] SYSCALL/SYSRET user mode, argc/argv, and 9 syscalls
-- [x] User programs (`hello`, `ls`, `cat`) with initrd file descriptors
+- [x] SYSCALL/SYSRET user mode, argc/argv, and 11 syscalls
+- [x] User programs (`hello`, `ls`, `cat`, `edit`, `asmfetch`) with initrd file descriptors
 - [x] Custom UEFI bootloader with Limine-protocol handoff
+- [x] `sysinfo` syscall exposing PIT ticks and PMM frame counts to userspace
+- [x] In-place initrd writes via `save` (RAM-backed, up to one 512-byte tar block)
 
 **Memory and virtual memory (next)**
 
@@ -497,8 +499,14 @@ missing:
 - [ ] Guard pages and user stack growth
 - [x] PMM statistics/assertions and bounds checks in the bitmap helpers
 - [x] Heap coalescing and returning whole free pages to the PMM
+- [x] Memory statistics exposed via `sysinfo` (total/free 4 KiB frames)
 - [ ] `realloc` for the kernel heap
+- [ ] Kernel heap statistics exposed via `sysinfo` (used/free bytes)
 - [ ] A real virtual-memory allocator (`mmap`/`brk`) for user programs
+- [ ] Per-process memory accounting and limits
+- [ ] Demand paging with a page-fault handler
+- [ ] Copy-on-write pages (requires multiple processes)
+- [ ] Slab allocator / fixed-size caches for kernel objects
 
 **Programs and execution**
 

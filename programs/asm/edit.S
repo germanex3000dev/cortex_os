@@ -78,8 +78,8 @@ echo:
 
 save:
     mov rdi, rbx                # fd from open()
-    mov rsi, r14                # write() left the length in rsi
-    mov rdx, r12
+    mov rsi, r14                # buffer
+    mov rdx, r12                # length
     mov eax, SYS_SAVE
     syscall
     xor edi, edi

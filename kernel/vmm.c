@@ -646,8 +646,9 @@ int vmm_translate_in(uint64_t pml4_phys, uint64_t virt, uint64_t *phys_out,
     }
 
     if ((entry & PTE_HUGE) != 0) {
-      /* Huge leaf at PDPT (1 GiB) or PD (2 MiB) level. */
-      uint32_t shift = shifts[level + 1];
+      /* Huge leaf at PDPT (1 GiB) or PD (2 MiB) level.  The page offset is
+       * the shift for the current level (30 bits at PDPT, 21 bits at PD). */
+      uint32_t shift = shifts[level];
       uint64_t mask = (1ULL << shift) - 1;
       *phys_out = (entry & PTE_ADDR_MASK & ~mask) | (virt & mask);
       if (flags_out != NULL) {

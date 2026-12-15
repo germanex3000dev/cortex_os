@@ -738,15 +738,17 @@ table's path copies and the `argc`/`argv` image built for new programs.
   `pmm_free_frame()`. If the reclaimed page was the current bump page, the
   bump pointer is reset so the next allocation takes a fresh page.
 
-API: `kmalloc`, `kzalloc`, `kfree`, `kmalloc_used`, `kmalloc_free_bytes`,
-`kmalloc_pages`. The `mem` shell command prints PMM and heap statistics.
+API: `kmalloc`, `kzalloc`, `kfree`, `krealloc`, `kmalloc_used`,
+`kmalloc_free_bytes`, `kmalloc_pages`. The `mem` shell command prints PMM and
+heap statistics.
 
 ### 10.3 Limitations
 
-There is no `realloc`, and no locks (single CPU, no scheduler yet). A heap page
-that still holds at least one live allocation cannot be returned. In practice
-the first program launch takes one frame to create the heap page; later
-launches reuse it and the PMM free count stays steady (no accumulating leak).
+`krealloc` copies into a new block when growing; there are no locks (single
+CPU, no scheduler yet). A heap page that still holds at least one live
+allocation cannot be returned. In practice the first program launch takes one
+frame to create the heap page; later launches reuse it and the PMM free count
+stays steady (no accumulating leak).
 
 ---
 
@@ -774,8 +776,9 @@ space; the upper half is kernel space.
   These are used by the ELF loader (reuse of already-mapped pages), by the
   argv-image writer, and by syscall user-pointer validation.
 
-All mappings are 4 KiB; unmapping leaves empty tables in place and there is no
-protection-change operation.
+All mappings are 4 KiB; unmapping leaves empty tables in place. Leaf
+permissions can be changed with `vmm_protect_in(pml4, virt, flags)` (exposed to
+user programs as the `mprotect` syscall).
 
 ### 11.3 Kernel PML4
 
@@ -1373,10 +1376,13 @@ Near-term:
 - [x] User mode, syscalls, and initrd file access
 - [x] Custom UEFI bootloader
 - [x] Protection-change operations (`vmm_protect` / `mprotect`)
+- [x] Memory statistics via `sysinfo` (total/free 4 KiB frames, PIT ticks)
+- [x] In-place initrd writes via `save` (RAM-backed, one 512-byte tar block)
 - [ ] Empty-page-table reclamation
 - [x] PMM statistics/assertions and bounds checks in bitmap helpers
 - [x] Heap coalescing and returning whole free pages to the PMM
 - [ ] `realloc` for the kernel heap
+- [ ] Kernel heap statistics via `sysinfo` (used/free bytes)
 - [ ] Arrow-key line editing and command history
 - [ ] Panic/assertion helpers with addr2line-friendly stack traces
 
@@ -1385,6 +1391,10 @@ Mid-term:
 - [x] 4-level paging and address spaces
 - [ ] Huge pages with splitting, guard pages, and user stack growth
 - [ ] A virtual-memory allocator for user programs (`mmap`/`brk`)
+- [ ] Per-process memory accounting and limits
+- [ ] Demand paging with a page-fault handler
+- [ ] Copy-on-write pages (requires multiple processes)
+- [ ] Slab allocator / fixed-size caches for kernel objects
 - [ ] Preemptive scheduler, kernel threads, and multiple processes with PIDs
 - [ ] Synchronization primitives (spinlocks, semaphores)
 - [ ] Signals, `fork`/`exec`, and environment blocks

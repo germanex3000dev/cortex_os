@@ -102,6 +102,7 @@ print:
 
 # rdi = unsigned 64-bit value
 print_uint:
+    mov rax, rdi
     lea r9, [rip+digits+21]
     mov byte ptr [r9], 0
     mov r11, 10
