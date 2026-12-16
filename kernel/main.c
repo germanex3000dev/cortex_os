@@ -8,9 +8,11 @@
 #include "keyboard.h"
 #include "kmalloc.h"
 #include "limine.h"
+#include "memtest.h"
 #include "pmm.h"
 #include "process.h"
 #include "serial.h"
+#include "slab.h"
 #include "syscall.h"
 #include "vmm.h"
 
@@ -452,6 +454,7 @@ static void console_execute(void) {
     console_write("  LS          LIST INITRD FILES\n");
     console_write("  CAT <PATH>  PRINT AN INITRD FILE\n");
     console_write("  RUN <PATH>  RUN AN ELF PROGRAM FROM THE INITRD\n");
+    console_write("  MEMTEST     RUN KERNEL MEMORY SELF-TESTS\n");
     console_write("\nEXAMPLES\n");
     console_write("  LS\n");
     console_write("  CAT /HELLO.TXT\n");
@@ -472,7 +475,13 @@ static void console_execute(void) {
     console_write_hex(kmalloc_used());
     console_write("\nHEAP FREE: ");
     console_write_hex(kmalloc_free_bytes());
+    console_write("\nSLAB PAGES: ");
+    console_write_hex(slab_pages());
+    console_write("\nSLAB IN USE: ");
+    console_write_hex(slab_in_use());
     console_write("\n");
+  } else if (line_equals("memtest")) {
+    memtest_run();
   } else if (line_equals("ticks")) {
     console_write("PIT TICKS: ");
     console_write_hex(timer_ticks());
@@ -641,8 +650,10 @@ static uint64_t cstr_len(const char *s) {
   return n;
 }
 
-/* Number of pages reserved for each user program's stack. */
+/* Initial pages mapped for each user program's stack, and the maximum the
+ * stack VMA may grow to on demand.  A guard page sits below the maximum. */
 #define PROG_STACK_PAGES 16
+#define PROG_STACK_MAX_PAGES 64
 
 /* Load an ELF program from the initrd and run it in user mode with argc/argv.
  * The stack image is laid out as:
@@ -677,17 +688,29 @@ static void run_program(int argc, char **argv) {
   uint64_t entry_rip;
   if (elf_load(g_user_pml4, f->data, f->size, g_hhdm_offset, &entry_rip) != 0) {
     serial_write("PROG: ELF load failed\n");
+    process_destroy();
     vmm_destroy_address_space(g_user_pml4);
     console_prompt();
     return;
   }
 
-  /* Map the user stack: 16 zeroed pages just below USER_VMA_LIMIT. */
+  /* Map the user stack: 16 zeroed pages just below USER_VMA_LIMIT.  A growable
+   * VMA lets the page-fault handler extend it down to PROG_STACK_MAX_PAGES;
+   * the page just below that limit is an unmapped guard page. */
   uint64_t stack_bottom = USER_VMA_LIMIT - PROG_STACK_PAGES * PAGE_SIZE;
   for (uint64_t i = 0; i < PROG_STACK_PAGES; i++) {
+    if (!process_reserve_page()) {
+      serial_write("PROG: page limit exceeded (stack)\n");
+      process_destroy();
+      vmm_destroy_address_space(g_user_pml4);
+      console_prompt();
+      return;
+    }
     uint64_t frame = pmm_alloc_frame();
     if (frame == 0) {
+      process_release_page();
       serial_write("PROG: out of memory (stack)\n");
+      process_destroy();
       vmm_destroy_address_space(g_user_pml4);
       console_prompt();
       return;
@@ -695,12 +718,17 @@ static void run_program(int argc, char **argv) {
     zero_frame(frame, g_hhdm_offset);
     if (vmm_map_user_in(g_user_pml4, stack_bottom + i * PAGE_SIZE, frame,
                         PTE_PRESENT | PTE_WRITABLE | PTE_USER) != VMM_OK) {
+      pmm_free_frame(frame);
+      process_release_page();
       serial_write("PROG: failed to map stack\n");
+      process_destroy();
       vmm_destroy_address_space(g_user_pml4);
       console_prompt();
       return;
     }
   }
+  process_setup_stack(stack_bottom, USER_VMA_LIMIT,
+                      USER_VMA_LIMIT - PROG_STACK_MAX_PAGES * PAGE_SIZE);
 
   /* Build the argc/argv/envp image in a heap buffer, then copy it to the
    * top of the user stack. */
@@ -714,6 +742,7 @@ static void run_program(int argc, char **argv) {
   uint8_t *img = kzalloc(img_size);
   if (img == NULL) {
     serial_write("PROG: out of memory (argv image)\n");
+    process_destroy();
     vmm_destroy_address_space(g_user_pml4);
     console_prompt();
     return;
@@ -894,6 +923,7 @@ void kmain(void) {
   uint64_t hhdm_offset = hhdm_request.response->offset;
   g_hhdm_offset = hhdm_offset;
   kmalloc_init(hhdm_offset);
+  slab_init(hhdm_offset);
   uint64_t phys_base = exec_addr_request.response->physical_base;
   uint64_t virt_base = exec_addr_request.response->virtual_base;
 

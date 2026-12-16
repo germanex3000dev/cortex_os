@@ -32,7 +32,8 @@ OBJS    := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/gdt.o \
            $(BUILD)/keyboard.o $(BUILD)/vmm.o $(BUILD)/syscall.o \
            $(BUILD)/syscall_stubs.o $(BUILD)/user_hello.o \
            $(BUILD)/user_badread.o $(BUILD)/initrd.o $(BUILD)/elf.o \
-           $(BUILD)/kmalloc.o $(BUILD)/process.o
+           $(BUILD)/kmalloc.o $(BUILD)/process.o $(BUILD)/slab.o \
+           $(BUILD)/memtest.o
 
 EFI_OBJS := $(BUILD)/efi_main.o
 

@@ -3,6 +3,7 @@
 #include "idt.h"
 #include "io.h"
 #include "keyboard.h"
+#include "kmalloc.h"
 #include "pmm.h"
 #include "process.h"
 #include "serial.h"
@@ -117,10 +118,7 @@ static int user_range_ok(uint64_t vaddr, uint64_t len, bool for_write) {
   uint64_t first = vaddr & ~(PAGE_SIZE - 1);
   uint64_t last = (vaddr + len - 1) & ~(PAGE_SIZE - 1);
   for (uint64_t page = first;; page += PAGE_SIZE) {
-    uint64_t phys;
-    uint64_t flags;
-    if (vmm_translate(page, &phys, &flags) != VMM_OK ||
-        (flags & PTE_USER) == 0 || (for_write && (flags & PTE_WRITABLE) == 0)) {
+    if (!process_ensure_page(page, for_write)) {
       return -1;
     }
     if (page == last) {
@@ -285,10 +283,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
     }
     const char *buf = (const char *)arg1;
     for (uint64_t i = 0; i < arg2; i++) {
-      uint64_t phys;
-      uint64_t flags;
-      if (vmm_translate((uint64_t)(buf + i), &phys, &flags) != VMM_OK ||
-          (flags & PTE_USER) == 0) {
+      if (!process_ensure_page((uint64_t)(buf + i), false)) {
         serial_write("USER: write unmapped page\n");
         return (uint64_t)-1;
       }
@@ -384,6 +379,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
         return (uint64_t)-1;
       }
     }
+    process_update_vma_prot(addr, len, (int)prot);
     return 0;
   }
 
@@ -411,17 +407,34 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t arg1, uint64_t arg2,
   }
 
   case SYSCALL_SYSINFO: {
+    if (arg2 < SYSINFO_V1_SIZE) {
+      return (uint64_t)-1;
+    }
     struct cortex_sysinfo info;
     info.ticks = timer_ticks();
     info.frames_total = pmm_total_frames();
     info.frames_free = pmm_free_count();
     sys_str_copy(info.kernel, sizeof(info.kernel), "CORTEX_OS");
     sys_cpu_brand(info.cpu, sizeof(info.cpu));
-    if (arg2 < sizeof(info) || copy_to_user(arg1, &info, sizeof(info)) != 0) {
+    info.heap_used = kmalloc_used();
+    info.heap_free = kmalloc_free_bytes();
+    info.proc_pages = g_process.pages_mapped;
+    info.proc_page_limit = g_process.page_limit;
+    uint64_t n = arg2 < sizeof(info) ? arg2 : sizeof(info);
+    if (copy_to_user(arg1, &info, n) != 0) {
       return (uint64_t)-1;
     }
     return 0;
   }
+
+  case SYSCALL_BRK:
+    return (uint64_t)process_brk(arg1);
+
+  case SYSCALL_MMAP:
+    return (uint64_t)process_mmap(arg1, arg2, arg3);
+
+  case SYSCALL_MUNMAP:
+    return (uint64_t)process_munmap(arg1, arg2);
 
   default:
     serial_write("USER: unknown syscall ");

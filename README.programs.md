@@ -11,6 +11,7 @@ run /bin/hello              run an ELF program
 run /bin/cat /hello.txt     run a program with arguments
 run /bin/edit               edit /notes.txt (ESC saves and quits)
 run /bin/asmfetch           print system information as raw text
+run /bin/mem                exercise brk/mmap/munmap/stack growth
 ```
 
 Programs can also read the initrd themselves with the `open`/`read`/`close`
@@ -36,20 +37,28 @@ no Ctrl combinations.
 ## System info
 
 `programs/asm/asmfetch.S` is the CORTEX_OS port of the Linux `asmfetch`: pure
-assembly, no logo, just raw text. It uses `sysinfo` (11), which fills a fixed
-104-byte struct:
+assembly, no logo, just raw text. It uses `sysinfo` (11). The first 104
+bytes are the original v1 layout; newer fields are appended for C callers:
 
 ```
-offset 0   ticks        PIT ticks since boot
-offset 8   frames_total 4 KiB frames tracked by the PMM
-offset 16  frames_free  free frames
-offset 24  kernel[32]   "CORTEX_OS"
-offset 56  cpu[48]      CPU brand from cpuid, or "x86-64"
+offset 0   ticks           PIT ticks since boot
+offset 8   frames_total    4 KiB frames tracked by the PMM
+offset 16  frames_free     free frames
+offset 24  kernel[32]      "CORTEX_OS"
+offset 56  cpu[48]         CPU brand from cpuid, or "x86-64"
+offset 104 heap_used       kmalloc bytes in live blocks
+offset 112 heap_free       kmalloc bytes currently free
+offset 120 proc_pages      user pages mapped by this process
+offset 128 proc_page_limit maximum pages this process may map
 ```
+
+Callers must pass at least 104 bytes; passing 104 copies only the original
+prefix (so `asmfetch` keeps working), while passing the full 136-byte struct
+copies all fields. The struct is defined in both `kernel/syscall.h` and
+`programs/lib/sys.h` (`sys_sysinfo()` for C).
 
 `run /bin/asmfetch` prints a user/host line, OS, kernel, uptime, memory
-(used / total MiB) and CPU. It is about 571 bytes. The struct is defined in
-both `kernel/syscall.h` and `programs/lib/sys.h` (`sys_sysinfo()` for C).
+(used / total MiB) and CPU. It is about 571 bytes.
 
 ## Add a new program
 
@@ -85,6 +94,9 @@ in inline asm (otherwise the compiler may only set it once before a loop).
 | 9 | `getchar` | -                                  | next char, or -1 if none      |
 | 10 | `save`   | fd, buffer, length                  | 0 or -1                       |
 | 11 | `sysinfo`| buffer, size                       | 0 or -1                       |
+| 12 | `brk`    | new break address (0 = query)       | current/new break, or -1      |
+| 13 | `mmap`   | addr, length, PROT_* flags          | mapped address, or -1         |
+| 14 | `munmap` | addr, length                        | 0 or -1                       |
 
 Use the inline helpers in `programs/lib/sys.h`:
 
@@ -106,18 +118,30 @@ Notes:
 - `getchar` (9) is non-blocking: it polls the PS/2 queue, then COM1. A program
   that wants input must loop until it returns something other than -1.
 - At most 8 files can be open at once per program.
-- User pointers are validated by walking the current page tables before any
-  data is copied, so bad pointers return -1 instead of faulting the kernel.
+- User pointers are validated against the current process's VMAs and mapped
+  on demand before any data is copied, so bad pointers return -1 instead of
+  faulting the kernel.
+- `brk(0)` returns the current program break; `brk(addr)` grows or shrinks
+  the heap VMA between `0x10000000` and `0x20000000`, unmapping pages when
+  shrinking. `mmap(0, len, prot)` allocates an anonymous VMA in the
+  `0x30000000`-`0x40000000` region; pages are zero-filled and allocated on
+  first touch. `munmap` frees mapped pages and can split a VMA.
+- Each process is limited to 16384 mapped pages (64 MiB); `sysinfo` reports
+  the current count and limit. The user stack maps 16 pages at startup and
+  grows on demand down to 64 pages, with an unmapped guard page below.
 - Paths are case-sensitive and may start with `/`.
 
 ## Kernel-side implementation
 
-- `kernel/kmalloc.c` - tiny bump heap with a first-fit free list (backing the
-  fd table's path copies).
-- `kernel/process.c` - the current process's fd table and initrd file ops.
+- `kernel/kmalloc.c` - tiny bump heap with a first-fit free list and
+  `krealloc`.
+- `kernel/slab.c` - fixed-size slab caches for small kernel objects (VMAs).
+- `kernel/process.c` - process VMAs, demand paging, page accounting,
+  `brk`/`mmap`/`munmap`, fd table, and initrd file ops.
 - `kernel/syscall.c` - dispatch, user-pointer validation, and copy helpers.
 - `kernel/main.c` - builds the initial `argc`/`argv`/`envp` user stack and
   enters ring 3.
+- `kernel/memtest.c` - `MEMTEST` kernel memory self-tests.
 
 ## Boot paths
 

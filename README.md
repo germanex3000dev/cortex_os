@@ -7,8 +7,12 @@
 Don't use this shit. You can't even install it yet, it has no real "programs", 
 and no real functioning shell
 
-So I just made the codebase a little cleaner. I'm probably going to take a break for a while 
-And the docs were updated by AI, but don't worry, I checked the work. 
+I have some tihngs to say. The lates updates (The latest commit) about big memory related
+stuff were done with AI assistance. I let AI explain how certain concepts worked, and on some 
+parts, even how to implement them in C. I'm very sleep deprived, and this project is getting out of hand,
+I truly need a break.
+
+I will probably check up and improve the code in the next couple days
 
 Anyways, have a nice day
 
@@ -54,15 +58,21 @@ subsystems.
 - **PIT timer** configured to the classic ~18.2 Hz rate
 - **Bitmap physical memory manager** with frame allocation, freeing, and
   free-frame accounting
-- **Tiny kernel heap** (`kmalloc`/`kzalloc`/`kfree`) backed by PMM frames,
-  with a first-fit free list
-- **Basic 4-level paging** with `vmm_map()` / `vmm_unmap()` for 4 KiB pages,
-  on-demand page-table allocation, TLB invalidation, and per-process address
-  spaces
-- **SYSCALL/SYSRET user mode**: ring 3 programs, 11 syscalls
+- **Kernel heap and slab allocator**: `kmalloc`/`kzalloc`/`kfree`/`krealloc`
+  backed by PMM frames with a first-fit free list, plus fixed-size slab caches
+  for small kernel objects
+- **4-level paging and user virtual memory**: 4 KiB mappings, 2 MiB / 1 GiB
+  huge-page mappings with automatic splitting, empty page-table reclamation,
+  accessed/dirty-bit control, per-process address spaces, and copy-on-write
+  page support
+- **Demand paging and per-process VMAs**: anonymous `mmap`/`munmap`, `brk`
+  heap growth/shrink, growable user stack with a guard page, per-process page
+  accounting and limits, and page-fault resolution for user access
+- **SYSCALL/SYSRET user mode**: ring 3 programs, 14 syscalls
   (`exit`, `putchar`, `write`, `open`, `read`, `close`, `list`, `stat`,
-  `mprotect`, `getchar`, `save`, `sysinfo`), a kernel syscall stack, and fault
-  isolation (a faulting program is killed instead of halting the kernel)
+  `mprotect`, `getchar`, `save`, `sysinfo`, `brk`, `mmap`, `munmap`), a kernel
+  syscall stack, and fault isolation (a faulting program is killed instead of
+  halting the kernel)
 - **A 288-byte editor**: `programs/asm/edit.S` is a freestanding assembly program
   that opens an initrd file, echoes typed text, handles Backspace, and saves
   with ESC - no libc and no crt0
@@ -79,8 +89,8 @@ subsystems.
   scrolling
 - **PS/2 keyboard input** with scancode decoding, shift/caps-lock handling,
   backspace line editing, and an IRQ-fed input queue
-- **Interactive console commands** for `help`, `clear`, `mem`, `ticks`,
-  `echo`, `halt`, `ls`, `cat`, and `run`
+- **Interactive console commands** for `help`, `clear`, `mem`, `memtest`,
+  `ticks`, `echo`, `halt`, `ls`, `cat`, and `run`
 - **Framebuffer renderer** with 16/24/32-bpp support and an 8x8 bitmap font
 - **Exception panic reporting** over serial, including vector, RIP, and error
   code
@@ -98,9 +108,9 @@ subsystems.
 | Kernel location | Higher half, `0xffffffff80000000` |
 | Build output | `build/cortex.iso` (BIOS + UEFI hybrid) |
 | Serial console | COM1, `0x3F8`, 38400 baud, 8N1 |
-| Memory model | Bootloader-provided HHDM + bitmap PMM + tiny kernel heap |
-| Virtual memory | `vmm_map()` / `vmm_unmap()` for 4 KiB pages, per-process PML4s, ELF loading |
-| User ABI | SYSCALL/SYSRET, 11 syscalls, argc/argv, initrd file descriptors |
+| Memory model | Bootloader-provided HHDM + refcounted bitmap PMM + kernel heap + slab caches |
+| Virtual memory | 4 KiB + huge-page mappings with splitting, demand paging, VMAs, COW support |
+| User ABI | SYSCALL/SYSRET, 14 syscalls, argc/argv, `brk`/`mmap`/`munmap`, initrd file descriptors |
 | Interrupts | 32 exceptions, 16 remapped PIC IRQs |
 | Timer | 8254 PIT channel 0, ~18.2 Hz |
 | Keyboard | PS/2 scancode set 1 via IRQ1, 128-byte input queue |
@@ -368,10 +378,12 @@ cortex_os/
 |   |-- interrupts.S         # GDT/IDT loaders and interrupt stubs
 |   |-- keyboard.c/.h        # PS/2 scancode decoding and input queue
 |   |-- pmm.c/.h             # bitmap physical memory manager
-|   |-- vmm.c/.h             # page-table walking, mapping, address spaces
+|   |-- vmm.c/.h             # page tables, huge pages, COW, address spaces
 |   |-- syscall.c/.h         # syscall dispatcher and MSR setup
 |   |-- kmalloc.c/.h         # tiny kernel heap (bump + free list)
-|   |-- process.c/.h         # current process, fd table, initrd file ops
+|   |-- slab.c/.h            # fixed-size kernel object caches
+|   |-- memtest.c/.h         # kernel memory self-tests (MEMTEST command)
+|   |-- process.c/.h         # current process, VMAs, fd table, accounting
 |   |-- syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
 |   |-- elf.c/.h             # ELF64 program loader
 |   |-- initrd.c/.h          # ustar initramfs parser
@@ -386,7 +398,8 @@ cortex_os/
 |-- programs/
 |   |-- crt0.S               # user program entry point
 |   |-- linker.ld            # user program ELF layout (0x400000)
-|   |-- hello.c              # example program
+|   |-- c/                   # C user programs (hello, ls, cat, mem, ...)
+|   |-- asm/                 # assembly user programs (edit, asmfetch)
 |   `-- lib/sys.h            # syscall wrappers
 |-- limine/                  # vendored Limine binaries and source
 |-- old/                     # original 16-bit real-mode experiments
@@ -415,24 +428,46 @@ The physical memory manager (PMM) uses one bit per 4 KiB frame:
 4. Mark every frame as used.
 5. Clear the bits for frames inside the bootloader's `USABLE` regions.
 6. Re-reserve the frames occupied by the bitmap itself.
-7. Reserve physical frame 0.
+7. Reserve physical frame 0 and a contiguous run of frames for the refcount
+   table.
 8. Count the remaining free frames.
 
 The PMM exposes:
 
 ```c
 uint64_t pmm_alloc_frame(void);
+uint64_t pmm_alloc_contiguous(uint64_t count);
+uint64_t pmm_alloc_contiguous_aligned(uint64_t count, uint64_t alignment);
 void pmm_free_frame(uint64_t phys);
+bool pmm_ref_frame(uint64_t phys);
 uint64_t pmm_free_count(void);
 ```
 
 Allocation scans for the first free frame, marks it used, and returns its
-physical address. Freeing validates alignment and bounds, rejects double
-frees, then clears the bitmap bit. The ELF loader and user-program runner
+physical address. Each frame has a reference count: `pmm_free_frame()` drops
+one reference and returns the frame to the bitmap only at zero, and
+`pmm_ref_frame()` adds a reference for shared mappings. Freeing validates
+alignment and bounds and rejects double frees. Contiguous allocation supports
+aligned chunks for huge pages. The ELF loader and user-program runner
 allocate frames from here and return them when a program exits or faults.
 
+The kernel heap (`kmalloc`/`krealloc`) coalesces free blocks and returns whole
+empty pages to the PMM. `sysinfo` exposes `heap_used` and `heap_free` bytes,
+and the `mem` shell command prints PMM, heap, and slab statistics. Small
+fixed-size kernel objects use `kernel/slab.c` caches (16 to 2048 bytes) that
+take whole frames and return empty slab pages.
+
+The VMM supports 4 KiB mappings plus 2 MiB and 1 GiB huge-page mappings that
+split on demand. Unmapping a user page reclaims any now-empty page-table pages,
+and the accessed/dirty bits can be cleared and inspected. User address spaces
+use VMAs and demand paging: `brk`/`mmap` reserve regions, pages are allocated
+on first touch, and a growable stack VMA extends down from the initial 16 stack
+pages to 64 pages behind a guard page. Each process tracks mapped pages against
+a 16384-page (64 MiB) limit. Copy-on-write primitives (`PTE_COW`,
+`pmm_ref_frame()`, `vmm_break_cow()`) are in place for future `fork()`.
+
 See [documentation.md](documentation.md#9-physical-memory-manager) for the full
-algorithm and bitmap layout.
+algorithm and internals.
 
 ------------------------------------------------------------------------
 
@@ -453,18 +488,22 @@ algorithm and bitmap layout.
 This is an early kernel, so several important pieces are intentionally
 missing:
 
-- Only basic 4 KiB page mapping and unmapping; empty page tables are not
-  reclaimed, huge pages are not split, and protection changes are limited
-- The heap has coalescing but no `realloc`, and is not thread-safe
-- Minimal user mode: one program at a time, a fixed 16-page stack, no
-  environment block, and no scheduler - per-process PML4s and argc/argv do work
+- One program runs at a time: there is no scheduler, `fork()`, or multiple
+  concurrent processes, so copy-on-write is a tested kernel primitive but is
+  not yet user-visible
+- Memory is not backed by swap or disk; the heap/slab allocators and PMM are
+  not thread-safe (single CPU, no locks needed yet)
+- The slab allocator covers objects up to 2048 bytes; larger allocations use
+  `kmalloc`
+- Minimal user mode: no environment block, signals, or dynamic linking
 - No cellFS yet: the initramfs is a read-only tar archive in memory
 - No ACPI, APIC, SMP, or multicore support
 - No networking
 - Keyboard support is limited to PS/2 scancode set 1; arrow keys and other
   extended keys are ignored, so there is no cursor movement within a line
 - The console command line is minimal: no history, editing buffer, or pipes
-- No automated test suite
+- `MEMTEST` runs in-kernel memory self-tests, but there is no automated CI
+  suite
 
 ------------------------------------------------------------------------
 
@@ -484,29 +523,29 @@ missing:
 - [x] Interactive keyboard input and shell commands
 - [x] tar initramfs parsed in memory
 - [x] ELF64 program loader with `.bss` and NX handling
-- [x] SYSCALL/SYSRET user mode, argc/argv, and 11 syscalls
+- [x] SYSCALL/SYSRET user mode, argc/argv, and 14 syscalls
 - [x] User programs (`hello`, `ls`, `cat`, `edit`, `asmfetch`) with initrd file descriptors
 - [x] Custom UEFI bootloader with Limine-protocol handoff
 - [x] `sysinfo` syscall exposing PIT ticks and PMM frame counts to userspace
 - [x] In-place initrd writes via `save` (RAM-backed, up to one 512-byte tar block)
 
-**Memory and virtual memory (next)**
+**Memory and virtual memory**
 
-- [ ] Empty page-table reclamation on unmap
+- [x] Empty page-table reclamation on unmap
 - [x] Protection changes (`mprotect` syscall and `vmm_protect()`)
-- [ ] Dirty/accessed-bit handling
-- [ ] 2 MiB / 1 GiB huge pages with splitting
-- [ ] Guard pages and user stack growth
+- [x] Dirty/accessed-bit handling
+- [x] 2 MiB / 1 GiB huge pages with splitting
+- [x] Guard pages and user stack growth
 - [x] PMM statistics/assertions and bounds checks in the bitmap helpers
 - [x] Heap coalescing and returning whole free pages to the PMM
 - [x] Memory statistics exposed via `sysinfo` (total/free 4 KiB frames)
-- [ ] `realloc` for the kernel heap
-- [ ] Kernel heap statistics exposed via `sysinfo` (used/free bytes)
-- [ ] A real virtual-memory allocator (`mmap`/`brk`) for user programs
-- [ ] Per-process memory accounting and limits
-- [ ] Demand paging with a page-fault handler
-- [ ] Copy-on-write pages (requires multiple processes)
-- [ ] Slab allocator / fixed-size caches for kernel objects
+- [x] `realloc` for the kernel heap (`krealloc`)
+- [x] Kernel heap statistics exposed via `sysinfo` (used/free bytes)
+- [x] A real virtual-memory allocator (`mmap`/`brk`) for user programs
+- [x] Per-process memory accounting and limits
+- [x] Demand paging with a page-fault handler
+- [x] Copy-on-write pages (kernel primitive ready; user COW awaits fork)
+- [x] Slab allocator / fixed-size caches for kernel objects
 
 **Programs and execution**
 

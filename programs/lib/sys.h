@@ -22,6 +22,9 @@
 #define SYS_GETCHAR 9  /* long sys_getchar(void)                            */
 #define SYS_SAVE    10 /* int sys_save(int fd, const void *buf, uint64_t len)       */
 #define SYS_SYSINFO 11 /* int sys_sysinfo(struct cortex_sysinfo *info)               */
+#define SYS_BRK     12 /* long sys_brk(uint64_t addr)                                */
+#define SYS_MMAP    13 /* long sys_mmap(uint64_t addr, uint64_t len, uint64_t prot)  */
+#define SYS_MUNMAP  14 /* long sys_munmap(uint64_t addr, uint64_t len)               */
 
 /* Fixed layout shared with kernel/syscall.h (also usable from assembly). */
 #define SYSINFO_KERNEL_LEN 32
@@ -32,6 +35,10 @@ struct cortex_sysinfo {
   uint64_t frames_free;
   char kernel[SYSINFO_KERNEL_LEN];
   char cpu[SYSINFO_CPU_LEN];
+  uint64_t heap_used;
+  uint64_t heap_free;
+  uint64_t proc_pages;
+  uint64_t proc_page_limit;
 };
 
 /* Protection flags for sys_mprotect. */
@@ -148,6 +155,36 @@ static inline int sys_sysinfo(struct cortex_sysinfo *info) {
                    : "a"((uint64_t)SYS_SYSINFO), "D"(info), "S"(sizeof(*info))
                    : "rcx", "r11", "memory");
   return (int)ret;
+}
+
+/* Program break (heap) allocator.  sys_brk(0) returns the current break;
+ * sys_brk(new) sets it and returns the new break, or -1 on failure. */
+static inline long sys_brk(uint64_t addr) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_BRK), "D"(addr)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+/* Anonymous private mapping; addr==0 lets the kernel choose. */
+static inline long sys_mmap(uint64_t addr, uint64_t len, uint64_t prot) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_MMAP), "D"(addr), "S"(len), "d"(prot)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+static inline long sys_munmap(uint64_t addr, uint64_t len) {
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"((uint64_t)SYS_MUNMAP), "D"(addr), "S"(len)
+                   : "rcx", "r11", "memory");
+  return ret;
 }
 
 static inline uint64_t sys_strlen(const char *s) {

@@ -10,11 +10,16 @@ struct limine_executable_address_response;
 #define PTE_PRESENT   (1ULL << 0)
 #define PTE_WRITABLE  (1ULL << 1)
 #define PTE_USER      (1ULL << 2)
+#define PTE_ACCESSED  (1ULL << 5) /* hardware-managed */
+#define PTE_DIRTY     (1ULL << 6) /* hardware-managed */
 #define PTE_HUGE      (1ULL << 7)
+#define PTE_COW       (1ULL << 9) /* software-only copy-on-write marker */
 #define PTE_NX        (1ULL << 63) /* only valid when EFER.NXE is set */
 #define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 
-#define PAGE_SIZE 4096ULL
+#define PAGE_SIZE    4096ULL
+#define PAGE_SIZE_2M (1ULL << 21)
+#define PAGE_SIZE_1G (1ULL << 30)
 
 /* User-space virtual addresses live in the lower half:
  * 0x0000000000000000 .. 0x00007FFFFFFFFFFF (PML4 indexes 0-255).
@@ -50,11 +55,37 @@ int vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
 int vmm_unmap(uint64_t virt);
 void vmm_dump(uint64_t virt);
 
-/* Change leaf permission bits (WRITABLE/USER/NX) of an existing 4 KiB
+/* Change leaf permission bits (WRITABLE/USER/NX/COW) of an existing 4 KiB
  * mapping.  PTE_PRESENT is implicit; the page must already be mapped.
- * Huge pages are not split, so they return VMM_ERR_HUGE. */
+ * Huge pages are split automatically down to 4 KiB entries. */
 int vmm_protect_in(uint64_t pml4_phys, uint64_t virt, uint64_t flags);
 int vmm_protect(uint64_t virt, uint64_t flags);
+
+/* Map a 2 MiB or 1 GiB huge page.  `virt` and `phys` must be aligned to
+ * page_size and the target leaf must not already be present. */
+int vmm_map_huge_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys,
+                    uint64_t flags, uint64_t page_size);
+int vmm_map_huge(uint64_t virt, uint64_t phys, uint64_t flags,
+                 uint64_t page_size);
+
+/* Split huge mappings along the path to `virt` so the address is backed by
+ * a 4 KiB leaf.  Returns VMM_OK if the mapping was already 4 KiB or was
+ * split, VMM_ERR_NOT_MAPPED if `virt` is not mapped. */
+int vmm_split_huge_in(uint64_t pml4_phys, uint64_t virt);
+int vmm_split_huge(uint64_t virt);
+
+/* Clear the hardware-managed accessed/dirty bits for the mapping at `virt`. */
+int vmm_clear_ad_in(uint64_t pml4_phys, uint64_t virt);
+int vmm_clear_ad(uint64_t virt);
+
+/* Break a copy-on-write mapping: allocate a private copy if the frame is
+ * shared, then make the page writable.  Returns the resulting physical page
+ * address, or 0 on failure / if the address is not mapped. */
+uint64_t vmm_break_cow_in(uint64_t pml4_phys, uint64_t virt);
+uint64_t vmm_break_cow(uint64_t virt);
+
+/* HHDM offset captured by vmm_init/vmm_kernel_init (0 before init). */
+uint64_t vmm_get_hhdm(void);
 
 /* Translate a virtual address through an arbitrary page table (physical PML4
  * address) or, for vmm_translate(), through the tables currently in CR3.

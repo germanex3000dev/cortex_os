@@ -82,30 +82,42 @@ Implemented:
 - IDT with exception and IRQ stubs, including ring-3 fault isolation
 - 8259 PIC remapping and PIT timer interrupt (~18.2 Hz)
 - PS/2 keyboard scancode decoding and an IRQ-fed input queue
-- Bitmap physical memory manager with allocation, freeing, and accounting
-- Tiny kernel heap (`kmalloc`/`kzalloc`/`kfree`)
-- 4-level paging: 4 KiB mapping/unmapping, arbitrary PML4s, user mappings,
-  translation lookups, and per-process address spaces
+- Refcounted bitmap physical memory manager with allocation, freeing,
+  contiguous/aligned allocation, and accounting
+- Tiny kernel heap (`kmalloc`/`kzalloc`/`kfree`/`krealloc`) plus fixed-size
+  slab caches (`kernel/slab.c`) for small kernel objects
+- 4-level paging: 4 KiB mappings, 2 MiB / 1 GiB huge-page mappings with
+  splitting, arbitrary PML4s, user mappings, translation lookups, empty
+  page-table reclamation, accessed/dirty-bit control, and per-process address
+  spaces
+- Demand paging through a page-fault handler, process VMAs, anonymous
+  `mmap`/`munmap`, `brk` heap growth/shrink, a growable user stack with a
+  guard page, and per-process page accounting and limits
+- Copy-on-write page primitives (`PTE_COW`, frame reference counts,
+  `vmm_break_cow`) ready for a future `fork()`
 - ELF64 program loader with `PT_LOAD` mapping and `.bss` handling
 - Tar initramfs parser and file syscalls backed by it
-- SYSCALL/SYSRET user mode with 11 syscalls, an 8-entry fd table per process,
+- SYSCALL/SYSRET user mode with 14 syscalls, an 8-entry fd table per process,
   and `argc`/`argv` on the initial user stack
 - Framebuffer rendering with 16/24/32-bpp support
 - Boot screen with a two-second delay and a full-screen text console
-- Interactive shell with `help`, `clear`, `mem`, `ticks`, `echo`, `halt`,
-  `ls`, `cat`, and `run`
-- Example user programs: `hello`, `ls`, `cat`
+- Interactive shell with `help`, `clear`, `mem`, `memtest`, `ticks`, `echo`,
+  `halt`, `ls`, `cat`, and `run`
+- Example user programs: `hello`, `ls`, `cat`, `mem`, `stackguard`
+- In-kernel memory self-tests via the `memtest` command (slab, page-table
+  reclamation, accessed/dirty bits, huge-page splitting, and COW)
 
 Not implemented:
 
 - Scheduler and multitasking (one program runs at a time)
 - Kernel threads, signals, or IPC
-- A `realloc` operation for the kernel heap
+- `fork()`/`exec()`, so copy-on-write is a kernel primitive but not yet
+  user-visible
 - cellFS - the planned, deliberately simple custom filesystem (the initramfs is read-only and in RAM)
 - ACPI, APIC/IOAPIC, SMP, and multicore support
 - Networking
 - Arrow-key line editing and command history
-- Automated tests
+- Automated CI tests (only the in-kernel `MEMTEST` self-tests)
 
 ### 1.3 Design constraints
 
@@ -229,11 +241,13 @@ cortex_os/
 |   |-- keyboard.c/.h        # PS/2 scancode decoding and input queue
 |   |-- interrupts.S         # descriptor loaders and interrupt entry stubs
 |   |-- pmm.c/.h             # bitmap physical memory manager
-|   |-- vmm.c/.h             # page tables, address spaces, translation
+|   |-- vmm.c/.h             # page tables, huge pages, COW, address spaces
 |   |-- kmalloc.c/.h         # tiny kernel heap
+|   |-- slab.c/.h            # fixed-size slab caches
+|   |-- memtest.c/.h         # kernel memory self-test command
 |   |-- elf.c/.h             # ELF64 program loader
 |   |-- initrd.c/.h          # ustar initramfs parser
-|   |-- process.c/.h         # current process, fd table, file operations
+|   |-- process.c/.h         # current process, VMAs, fds, accounting
 |   |-- syscall.c/.h         # syscall dispatcher, user checks, MSR setup
 |   |-- syscall_stubs.S      # SYSCALL entry, ring-3 transition, fault return
 |   |-- console.h            # kputchar declaration
@@ -254,7 +268,9 @@ cortex_os/
 |   |   |-- cat.c            # example program (uses open/read/close syscalls)
 |   |   |-- nullfault.c      # NULL-pointer dereference test
 |   |   |-- prot.c           # memory protection test
-|   |   `-- protfault.c      # protection fault test
+|   |   |-- protfault.c      # protection fault test
+|   |   |-- mem.c            # brk/mmap/munmap/stack-growth test
+|   |   `-- stackguard.c     # stack guard-page fault test
 |   `-- asm/
 |       |-- edit.S           # 288-byte assembly editor (getchar/save)
 |       `-- asmfetch.S       # raw-text system info port (sysinfo)
@@ -650,14 +666,19 @@ normal context.
 name, vector, RIP, error code, RSP, CS, RFLAGS (and CR2/cause for page faults)
 over serial, then:
 
-- If `frame->cs & 3 != 0` (a fault from ring 3), it **kills the user process**
+- For a ring-3 page fault (vector 14, `frame->cs & 3 != 0`), it first asks
+  `process_handle_page_fault()`. If the fault is a demand-paging, stack-growth,
+  or COW write fault inside a valid VMA, the handler maps or copies the page
+  and `exception_halt()` returns so `iretq` retries the faulting instruction.
+- If a fault from ring 3 cannot be resolved, it **kills the user process**
   instead of halting the kernel: the interrupt frame is rewritten so `iretq`
   returns to kernel mode at `user_fault_return` (CS `0x08`, RFLAGS `0x202`,
   RSP at the syscall stack), which switches CR3 back and returns to
   `run_program()`'s caller. The serial log shows `USER PROCESS KILLED`.
 - Otherwise (kernel fault) it halts forever.
 
-There is no recoverable exception mechanism, signal delivery, or demand paging.
+There is no general recoverable exception mechanism or signal delivery beyond
+the user page-fault handler for demand paging and copy-on-write.
 
 ---
 
@@ -668,7 +689,8 @@ There is no recoverable exception mechanism, signal delivery, or demand paging.
 One bit per 4 KiB frame; `1` = used/reserved, `0` = free. Frame address =
 `frame * 4096`. The bitmap lives in physical RAM and is accessed through the
 HHDM (`bitmap_phys + hhdm_offset`). `kernel/pmm.c` keeps `top_adress`,
-`frame_count`, `bitmap_bytes`, `bitmap`, `bitmap_phys`, and `free_frames`.
+`frame_count`, `bitmap_bytes`, `bitmap`, `bitmap_phys`, `free_frames`, and a
+`uint16_t` reference-count table used by shared mappings and copy-on-write.
 
 ### 9.2 Initialization
 
@@ -681,7 +703,10 @@ HHDM (`bitmap_phys + hhdm_offset`). `kernel/pmm.c` keeps `top_adress`,
    (rounding the base up and the end down to frame boundaries, clamped to
    `frame_count`).
 5. Re-reserve the bitmap's own frames and frame 0.
-6. Count free frames and print the summary.
+6. Reserve a contiguous run of frames for the per-frame refcount table
+   (`frame_count * 2` bytes), initialize allocated frames to 1 and free
+   frames to 0.
+7. Count free frames and print the summary.
 
 ### 9.3 Helpers and API
 
@@ -692,7 +717,11 @@ treats out-of-range frames as "in use". Public API:
 
 ```c
 uint64_t pmm_alloc_frame(void);    /* lowest free frame, 0 on OOM */
-void pmm_free_frame(uint64_t phys); /* validates alignment/bounds, rejects double free */
+uint64_t pmm_alloc_contiguous(uint64_t count);
+uint64_t pmm_alloc_contiguous_aligned(uint64_t count, uint64_t alignment);
+void pmm_free_frame(uint64_t phys); /* drops one ref; frees at zero */
+bool pmm_ref_frame(uint64_t phys);  /* add a reference to a live frame */
+uint16_t pmm_frame_refcount(uint64_t phys);
 uint64_t pmm_free_count(void);
 uint64_t pmm_total_frames(void);    /* frames tracked in the bitmap */
 uint64_t pmm_used_frames(void);     /* total - free */
@@ -701,8 +730,12 @@ void pmm_assert_consistent(void);   /* logs if cached count != bitmap count */
 ```
 
 The allocator is linear-scan, not thread-safe, and does not zero frames -
-callers (VMM page tables, heap, ELF loader, user stack) zero what they need.
-Frames are never returned by `kfree()`; the heap keeps them for reuse.
+callers (VMM page tables, heap, slab, ELF loader, user stack) zero what they
+need. `pmm_free_frame()` decrements the frame's reference count and only
+clears the bitmap bit when it reaches zero; double frees are rejected.
+Contiguous allocation finds a free run `count` frames long; the aligned
+variant additionally requires the physical base to be a power-of-two multiple
+of `alignment` (used for 2 MiB / 1 GiB huge pages).
 
 ### 9.4 Boot-time exercise
 
@@ -739,16 +772,32 @@ table's path copies and the `argc`/`argv` image built for new programs.
   bump pointer is reset so the next allocation takes a fresh page.
 
 API: `kmalloc`, `kzalloc`, `kfree`, `krealloc`, `kmalloc_used`,
-`kmalloc_free_bytes`, `kmalloc_pages`. The `mem` shell command prints PMM and
-heap statistics.
+`kmalloc_free_bytes`, `kmalloc_pages`. `sysinfo` exposes `heap_used` and
+`heap_free` to user programs, and the `mem` shell command prints PMM, heap,
+and slab statistics.
 
-### 10.3 Limitations
+### 10.3 Slab allocator
 
-`krealloc` copies into a new block when growing; there are no locks (single
-CPU, no scheduler yet). A heap page that still holds at least one live
-allocation cannot be returned. In practice the first program launch takes one
-frame to create the heap page; later launches reuse it and the PMM free count
-stays steady (no accumulating leak).
+`kernel/slab.c` provides fixed-size caches (16, 32, 64, 128, 256, 512, 1024,
+and 2048 bytes) for kernel objects. `slab_init(hhdm_offset)` clears the cache
+state. Each cache holds a list of whole PMM frames; a slab page starts with a
+32-byte header (magic, cache index, in-use count, capacity, list links)
+followed by equal-sized slots linked through an embedded free list.
+`slab_alloc(size)` pops a zeroed slot from the smallest fitting cache,
+growing by one frame if needed; `slab_free(ptr)` validates the header magic and
+slot alignment, returns the slot to the free list, and when the last object on
+a slab page is freed, unlinks that page and returns its frame to the PMM.
+Current users include process VMAs; the `MEMTEST` command verifies alloc/free
+and empty-page reclamation.
+
+### 10.4 Limitations
+
+`krealloc` copies into a new block when growing; objects larger than 2048
+bytes use `kmalloc`. There are no locks (single CPU, no scheduler yet). A heap
+page that still holds at least one live allocation cannot be returned. In
+practice the first program launch takes one frame to create the heap page;
+later launches reuse it and the PMM free count stays steady (no accumulating
+leak).
 
 ---
 
@@ -756,10 +805,12 @@ stays steady (no accumulating leak).
 
 ### 11.1 Flags and helpers
 
-`kernel/vmm.h` defines `PTE_PRESENT`, `PTE_WRITABLE`, `PTE_USER`, `PTE_HUGE`,
-`PTE_NX` (only valid with `EFER.NXE`), `PTE_ADDR_MASK`, `PAGE_SIZE`, and
-`USER_VMA_LIMIT` (`0x0000800000000000`). Lower-half addresses belong to user
-space; the upper half is kernel space.
+`kernel/vmm.h` defines `PTE_PRESENT`, `PTE_WRITABLE`, `PTE_USER`,
+`PTE_ACCESSED`, `PTE_DIRTY`, `PTE_HUGE`, `PTE_COW` (software copy-on-write
+marker), `PTE_NX` (only valid with `EFER.NXE`), `PTE_ADDR_MASK`, `PAGE_SIZE`,
+`PAGE_SIZE_2M`, `PAGE_SIZE_1G`, and `USER_VMA_LIMIT`
+(`0x0000800000000000`). Lower-half addresses belong to user space; the upper
+half is kernel space.
 
 ### 11.2 Mapping API
 
@@ -775,10 +826,27 @@ space; the upper half is kernel space.
   walk the tables and return the leaf PTE (including 2 MiB/1 GiB huge pages).
   These are used by the ELF loader (reuse of already-mapped pages), by the
   argv-image writer, and by syscall user-pointer validation.
+- `vmm_map_huge_in(pml4, virt, phys, flags, page_size)` / `vmm_map_huge()`
+  install 2 MiB or 1 GiB huge leaves (aligned physical/virtual addresses).
+  `vmm_split_huge_in()` / `vmm_split_huge()` refine a 1 GiB page into 2 MiB
+  entries and a 2 MiB page into 512 4 KiB entries; mapping, protecting, and
+  unmapping a 4 KiB address split covering huge pages automatically.
+- `vmm_clear_ad_in()` / `vmm_clear_ad()` clear hardware accessed/dirty bits in
+  the leaf entry (and flush the TLB as needed); `vmm_translate()` returns the
+  raw leaf flags so callers can inspect `PTE_ACCESSED`/`PTE_DIRTY`.
+- `vmm_break_cow_in()` / `vmm_break_cow()` break a `PTE_COW` mapping: if the
+  frame reference count is above one, copy the page into a fresh frame, remap
+  it writable without `PTE_COW`, and drop the old reference; if the mapping
+  was the sole owner, just make it writable.
 
-All mappings are 4 KiB; unmapping leaves empty tables in place. Leaf
-permissions can be changed with `vmm_protect_in(pml4, virt, flags)` (exposed to
-user programs as the `mprotect` syscall).
+Leaf permissions can be changed with `vmm_protect_in(pml4, virt, flags)`
+(exposed to user programs as the `mprotect` syscall). Unmapping a user-half
+page reclaims any now-empty page-table pages (PT, PD, PDPT) back to the PMM;
+kernel-half table pages are shared and never reclaimed by an unmap.
+`vmm_destroy_address_space()` frees all user-half tables and frames, including
+every 4 KiB frame backing a split or unsplit huge page, and honors reference
+counts for shared/COW frames. The `MEMTEST` command exercises page-table
+reclamation, huge-page split, A/D bit clearing, and COW breaking.
 
 ### 11.3 Kernel PML4
 
@@ -938,11 +1006,21 @@ constraint in the user's inline asm because `syscall` overwrites it.
 | 9 | `getchar` | - | next char, or -1 if none waiting |
 | 10 | `save` | fd, buffer, length | 0 or -1 |
 | 11 | `sysinfo` | buffer, size | 0 or -1 |
+| 12 | `brk` | new break address (0 = query) | current/new break or -1 |
+| 13 | `mmap` | addr, length, PROT_* flags | mapped address or -1 |
+| 14 | `munmap` | addr, length | 0 or -1 |
 
-`sysinfo` copies a fixed 104-byte `struct cortex_sysinfo` (ticks, PMM frame
-counts, kernel name, CPU brand from `cpuid`) into the user buffer. The layout
-is shared with `programs/lib/sys.h` and is also used directly by the assembly
-`asmfetch` port.
+`sysinfo` copies a `struct cortex_sysinfo` into the user buffer. The first 104
+bytes are the original v1 layout (ticks, PMM frame counts, kernel name, CPU
+brand from `cpuid`); newer fields are appended: `heap_used` and `heap_free`
+(kmalloc bytes) plus `proc_pages` and `proc_page_limit`. Callers must pass at
+least 104 bytes; sizes between 104 and 136 copy only that prefix, so the
+assembly `asmfetch` port (104 bytes) is unchanged, while C callers using
+`programs/lib/sys.h` receive the full 136-byte struct.
+`brk` grows or shrinks the process heap VMA and unmaps pages when shrinking.
+`mmap` creates an anonymous private VMA (address 0 lets the kernel choose an
+address in the mmap region) whose pages are allocated lazily; `munmap` removes
+VMAs, splits partially covered ones, and frees any mapped pages.
 
 `getchar` polls the PS/2 keyboard queue and then COM1; `save` overwrites an
 open initrd file in memory (up to its 512-byte tar block). `putchar('\b')`
@@ -953,13 +1031,16 @@ erases on the console instead of drawing a glyph.
 
 ### 14.4 User pointer validation
 
-`kernel/syscall.c` never trusts a user pointer. `user_range_ok()` walks the
-**current** (user) page tables via `vmm_translate()` for every page in the
-range, requiring `PTE_PRESENT | PTE_USER` (and `PTE_WRITABLE` for writes).
+`kernel/syscall.c` never trusts a user pointer. `user_range_ok()` calls
+`process_ensure_page()` for every page in the range, which validates the
+address against the process's VMAs, demand-faults missing pages, breaks
+copy-on-write mappings, and requires user access (and writability for writes).
 `copy_from_user()`/`copy_to_user()` then copy through static 512-byte scratch
 buffers. `user_path()` copies a NUL-terminated path into a 256-byte static
-buffer one byte at a time, validating each page. Bad pointers return -1
-instead of faulting the kernel. SMAP/SMEP are not enabled by this kernel.
+buffer one byte at a time, validating each page. Bad or out-of-VMA pointers
+return -1 instead of faulting the kernel. `mprotect` uses
+`user_range_mapped()` so a page made `PROT_NONE` can later be restored.
+SMAP/SMEP are not enabled by this kernel.
 
 ### 14.5 Process state
 
@@ -971,11 +1052,32 @@ struct process {
   struct proc_fd fds[PROC_MAX_FDS];  /* 8 slots: file, offset, heap path */
   uint64_t exit_code;
   int exited;
+  uint64_t pages_mapped;             /* accounted user pages */
+  uint64_t page_limit;               /* PROC_PAGE_LIMIT = 16384 (64 MiB) */
+  uint64_t brk;                      /* current program break */
+  uint64_t mmap_next;                /* next mmap hint address */
+  struct vma *vmas;                  /* slab-allocated VMA list */
 };
 ```
 
-`process_init(pml4)` clears the fds at program launch; `process_destroy()` frees
-all remaining path copies when the program exits or faults.
+`process_init(pml4)` clears fds, accounting, and VMAs, sets `brk` to
+`USER_HEAP_BASE` (`0x10000000`) and `mmap_next` to `USER_MMAP_BASE`
+(`0x30000000`), and installs the initial heap VMA. `process_setup_stack()`
+registers the grow-down stack VMA with its minimum address (guard page below
+it). `process_destroy()` frees all fd path copies and all slab-allocated VMAs
+when the program exits or faults.
+
+`process_reserve_page()` / `process_release_page()` maintain the per-process
+page count; the ELF loader, initial stack mapping, and demand-paging path use
+them, and `process_ensure_page()` / `process_handle_page_fault()` enforce the
+limit. VMA helpers implement `process_brk()`, `process_mmap()`, and
+`process_munmap()`; demand faults allocate a zeroed frame, map it with the
+VMA's protection, grow the stack VMA downward if needed, and count the page.
+User page faults with bit 2 set (user mode) are offered to
+`process_handle_page_fault()` by `exception_halt()`: not-present faults map
+pages inside a VMA, present write faults with `PTE_COW` break the mapping, and
+unmapped or out-of-VMA faults still kill the program.
+
 `process_open/read/save/close/list/stat` implement the file syscalls over the
 initrd table. A fd holds a pointer to an initrd entry, a read offset, and a
 heap-allocated path copy. `process_save()` writes through that pointer into
@@ -991,8 +1093,10 @@ command name, but paths keep their case) and calls `run_program(argc, argv)`:
 
 1. Look up the ELF file in the initrd; validate it.
 2. `vmm_create_address_space()` + `process_init()`.
-3. `elf_load()` maps the segments; 16 zeroed pages are mapped as the user stack
-   just below `USER_VMA_LIMIT`.
+3. `elf_load()` maps the segments (accounting each mapped page); 16 zeroed
+   pages are mapped as the initial user stack just below `USER_VMA_LIMIT`, and
+   a grow-down stack VMA lets the page-fault handler extend the stack to 64
+   pages total. The page just below that limit is an unmapped guard page.
 4. An `argc`/`argv`/`envp` image is built in a heap buffer and copied to the
    top of the stack: `[argc][argv[0..n-1]][NULL][envp NULL][strings...]`.
 5. TSS `rsp0` is refreshed; `enter_ring3()` starts the program.
@@ -1091,6 +1195,9 @@ Limine (BIOS)   or   efi_main (UEFI)
 ```text
 CPU/PIC -> isrN -> isr_common -> isr_dispatch
               |-- vector 0-31: exception_halt
+              |      |-- vector 14, ring 3: process_handle_page_fault
+              |      |      |-- resolved: return to retry faulting instruction
+              |      |      `-- unresolvable: fall through
               |      |-- ring 3: rewrite frame -> user_fault_return -> shell
               |      `-- ring 0: serial panic -> hlt
               |-- IRQ0: ticks++
@@ -1106,7 +1213,7 @@ user program: syscall instruction
   -> syscall_dispatch(num, a1, a2, a3, a4)
       |-- validate/copy user pointers (vmm_translate walk)
       `-- syscall.h cases (exit/putchar/write/open/read/close/list/
-          stat/mprotect/getchar/save/sysinfo)
+          stat/mprotect/getchar/save/sysinfo/brk/mmap/munmap)
   -> normal: sysretq back to user
   -> exit: restore kernel CR3/RSP, sti, ret to run_program caller
 ```
@@ -1116,7 +1223,8 @@ user program: syscall instruction
 ```text
 shell RUN -> run_program
   -> initrd_find -> elf_present -> vmm_create_address_space -> process_init
-  -> elf_load (PT_LOAD segments) -> stack pages -> argv image
+  -> elf_load (PT_LOAD segments, page accounting)
+  -> 16 stack pages + growable stack VMA (64-page max, guard page) -> argv image
   -> enter_ring3 -> user main()
   -> exit syscall or fault -> process_destroy -> vmm_destroy_address_space
   -> print status -> console_prompt
@@ -1328,12 +1436,20 @@ complex build systems, and generated code.
 
 ### Memory
 
-- Mapping supports only 4 KiB pages; no huge-page splitting, empty-table
-  reclamation, or protection-change operation.
-- The heap coalesces and returns whole free pages, but has no `realloc`
-  and is not thread-safe.
-- The PMM does not zero frames, lock the bitmap, or expose total statistics.
-- No guard pages or stack growth: the user stack is a fixed 16 pages.
+- Mapping supports 4 KiB leaves plus 2 MiB / 1 GiB huge-page mappings with
+  splitting; the 1 GiB path is implemented but requires a 1 GiB aligned
+  contiguous physical range (the 256 MiB QEMU test image only exercises the
+  2 MiB path).
+- User pages are demand-allocated from RAM only: no swap, file-backed
+  mappings, or overcommit accounting beyond the per-process page limit.
+- Copy-on-write primitives exist and are tested, but there is no `fork()` or
+  multi-process scheduler yet to make COW user-visible.
+- The heap coalesces and returns whole free pages and has `krealloc`, but is
+  not thread-safe; the slab allocator only caches objects up to 2048 bytes.
+- The PMM does not zero frames or lock the bitmap; it tracks refcounts and
+  contiguous/aligned allocations.
+- The user stack starts at 16 mapped pages and can grow down to 64 pages; a
+  guard page below the limit triggers a fault.
 
 ### Execution
 
@@ -1378,23 +1494,24 @@ Near-term:
 - [x] Protection-change operations (`vmm_protect` / `mprotect`)
 - [x] Memory statistics via `sysinfo` (total/free 4 KiB frames, PIT ticks)
 - [x] In-place initrd writes via `save` (RAM-backed, one 512-byte tar block)
-- [ ] Empty-page-table reclamation
+- [x] Empty-page-table reclamation
 - [x] PMM statistics/assertions and bounds checks in bitmap helpers
 - [x] Heap coalescing and returning whole free pages to the PMM
-- [ ] `realloc` for the kernel heap
-- [ ] Kernel heap statistics via `sysinfo` (used/free bytes)
+- [x] `realloc` for the kernel heap (`krealloc`)
+- [x] Kernel heap statistics via `sysinfo` (used/free bytes)
+- [x] Dirty/accessed-bit handling
 - [ ] Arrow-key line editing and command history
 - [ ] Panic/assertion helpers with addr2line-friendly stack traces
 
 Mid-term:
 
 - [x] 4-level paging and address spaces
-- [ ] Huge pages with splitting, guard pages, and user stack growth
-- [ ] A virtual-memory allocator for user programs (`mmap`/`brk`)
-- [ ] Per-process memory accounting and limits
-- [ ] Demand paging with a page-fault handler
-- [ ] Copy-on-write pages (requires multiple processes)
-- [ ] Slab allocator / fixed-size caches for kernel objects
+- [x] Huge pages with splitting, guard pages, and user stack growth
+- [x] A virtual-memory allocator for user programs (`mmap`/`brk`)
+- [x] Per-process memory accounting and limits
+- [x] Demand paging with a page-fault handler
+- [x] Copy-on-write pages (kernel primitive ready; user COW awaits fork)
+- [x] Slab allocator / fixed-size caches for kernel objects
 - [ ] Preemptive scheduler, kernel threads, and multiple processes with PIDs
 - [ ] Synchronization primitives (spinlocks, semaphores)
 - [ ] Signals, `fork`/`exec`, and environment blocks

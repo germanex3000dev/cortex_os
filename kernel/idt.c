@@ -2,6 +2,7 @@
 #include "idt.h"
 #include "io.h"
 #include "keyboard.h"
+#include "process.h"
 #include "serial.h"
 #include "syscall.h"
 #include <stdint.h>
@@ -175,6 +176,15 @@ static inline uint64_t read_cr2(void) {
 static void exception_halt(struct interrupt_frame *frame) {
   __asm__ volatile("cli");   /* stop interrupts first */
   uint64_t cr2 = read_cr2(); /* grab CR2 before anything else */
+
+  /* User page faults may be resolved by demand paging, stack growth or
+   * copy-on-write.  Return without touching the interrupt frame so IRETQ
+   * retries the faulting instruction. */
+  if (frame->vector == 14 && (frame->cs & 3) != 0) {
+    if (process_handle_page_fault(cr2, frame->error)) {
+      return;
+    }
+  }
 
   const char *name = "unknown exception";
   if (frame->vector < 32) {

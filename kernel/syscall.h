@@ -18,16 +18,26 @@
 #define SYSCALL_GETCHAR  9
 #define SYSCALL_SAVE     10
 #define SYSCALL_SYSINFO  11
+#define SYSCALL_BRK      12
+#define SYSCALL_MMAP     13
+#define SYSCALL_MUNMAP   14
 
-/* Data returned by sysinfo(11). Fixed layout so assembly programs can use it. */
+/* Data returned by sysinfo(11). Fixed layout so assembly programs can use it.
+ * The first 104 bytes are the original v1 layout; newer fields are appended
+ * and only copied when the caller supplies a larger buffer. */
 #define SYSINFO_KERNEL_LEN 32
 #define SYSINFO_CPU_LEN    48
+#define SYSINFO_V1_SIZE    104
 struct cortex_sysinfo {
   uint64_t ticks;                     /* PIT ticks since boot */
   uint64_t frames_total;              /* 4 KiB frames tracked by the PMM */
   uint64_t frames_free;
   char kernel[SYSINFO_KERNEL_LEN];
   char cpu[SYSINFO_CPU_LEN];
+  uint64_t heap_used;                 /* kmalloc bytes in live blocks */
+  uint64_t heap_free;                 /* kmalloc free bytes available */
+  uint64_t proc_pages;                /* user pages mapped by this process */
+  uint64_t proc_page_limit;           /* max pages this process may map */
 };
 
 /* User-visible protection flags for mprotect (addr, len, prot).  SYSTEM

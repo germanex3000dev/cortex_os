@@ -1,5 +1,6 @@
 #include "elf.h"
 #include "pmm.h"
+#include "process.h"
 #include "serial.h"
 #include "vmm.h"
 
@@ -158,13 +159,20 @@ int elf_load(uint64_t pml4, const void *image, uint64_t size,
       uint64_t existing_flags = 0;
       if (vmm_translate_in(pml4, page, &existing_phys, &existing_flags) !=
           VMM_OK) {
+        if (!process_reserve_page()) {
+          serial_write("ELF: page limit exceeded\n");
+          return -1;
+        }
         phys = pmm_alloc_frame();
         if (phys == 0) {
+          process_release_page();
           serial_write("ELF: out of memory\n");
           return -1;
         }
         zero_frame(phys, hhdm_offset);
         if (vmm_map_user_in(pml4, page, phys, leaf_flags) != VMM_OK) {
+          process_release_page();
+          pmm_free_frame(phys);
           serial_write("ELF: failed to map page\n");
           return -1;
         }

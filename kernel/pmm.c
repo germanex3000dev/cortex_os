@@ -13,6 +13,8 @@ static uint64_t bitmap_bytes; /* How many bytes the bitmap needs */
 static uint8_t *bitmap;       /* virtual adress of the bitmap */
 static uint64_t bitmap_phys;  /* physical address of the bitmap */
 static uint64_t free_frames;
+static uint64_t g_hhdm;       /* HHDM offset, for reaching bitmap/refcounts */
+static uint16_t *refcounts;   /* per-frame reference count (NULL if unavailable) */
 
 /* Bounds-checked bitmap helpers.  A frame index outside [0, frame_count)
  * indicates a bug in a caller (ELF loader, heap, VMM, or syscall path), so
@@ -49,6 +51,7 @@ static inline bool bitmap_test(uint64_t frame) {
 }
 
 void pmm_init(struct limine_memmap_response *mm, uint64_t hhdm_offset) {
+  g_hhdm = hhdm_offset;
   top_adress = 0;
 
   for (uint64_t i = 0; i < mm->entry_count; i++) {
@@ -134,6 +137,51 @@ void pmm_init(struct limine_memmap_response *mm, uint64_t hhdm_offset) {
     }
   }
 
+  /* Allocate a contiguous run of frames for the per-frame reference counts
+   * used by copy-on-write and shared mappings.  Reserve them in the bitmap
+   * before initializing the counts so they are never handed out. */
+  refcounts = NULL;
+  {
+    uint64_t rc_bytes = frame_count * sizeof(uint16_t);
+    uint64_t rc_frames = (rc_bytes + FRAME_SIZE - 1) / FRAME_SIZE;
+    uint64_t run_start = 0;
+    uint64_t run_len = 0;
+    bool found = false;
+    for (uint64_t f = 0; f < frame_count; f++) {
+      if (!bitmap_test(f)) {
+        if (run_len == 0) {
+          run_start = f;
+        }
+        run_len++;
+        if (run_len == rc_frames) {
+          found = true;
+          break;
+        }
+      } else {
+        run_len = 0;
+      }
+    }
+    if (found) {
+      for (uint64_t f = run_start; f < run_start + rc_frames; f++) {
+        bitmap_set(f);
+        free_frames--;
+      }
+      uint8_t *raw = (uint8_t *)(g_hhdm + run_start * FRAME_SIZE);
+      for (uint64_t i = 0; i < rc_frames * FRAME_SIZE; i++) {
+        raw[i] = 0;
+      }
+      refcounts = (uint16_t *)raw;
+      for (uint64_t f = 0; f < frame_count; f++) {
+        refcounts[f] = bitmap_test(f) ? 1 : 0;
+      }
+      serial_write("PMM refcount frames: ");
+      serial_write_hex(rc_frames);
+      serial_write("\n");
+    } else {
+      serial_write("PMM: no space for refcount table\n");
+    }
+  }
+
   serial_write("PMM top adress: ");
   serial_write_hex(top_adress);
   serial_write("\nPMM frames: ");
@@ -157,11 +205,71 @@ uint64_t pmm_alloc_frame(void) {
     if (!bitmap_test(f)) {
       bitmap_set(f);
       free_frames--;
+      if (refcounts != NULL) {
+        refcounts[f] = 1;
+      }
       return f * FRAME_SIZE;
     }
   }
 
   return 0;
+}
+
+/* Allocate `count` physically contiguous frames starting at a physical
+ * address aligned to `alignment` bytes (must be a power of two and at least
+ * FRAME_SIZE). Returns the base physical address, or 0 on failure. */
+uint64_t pmm_alloc_contiguous_aligned(uint64_t count, uint64_t alignment) {
+  if (count == 0 || count > free_frames || alignment < FRAME_SIZE ||
+      (alignment & (alignment - 1)) != 0) {
+    return 0;
+  }
+
+  uint64_t align_frames = alignment / FRAME_SIZE;
+  uint64_t run_start = 0;
+  uint64_t run_len = 0;
+  for (uint64_t f = 0; f < frame_count; f++) {
+    if (!bitmap_test(f)) {
+      if (run_len == 0) {
+        /* Start a run here only if the window can become aligned. */
+        run_start = f;
+      }
+      run_len++;
+      if (align_frames > 1) {
+        uint64_t aligned_start = run_start;
+        if ((aligned_start % align_frames) != 0) {
+          aligned_start += align_frames - (aligned_start % align_frames);
+        }
+        if (f + 1 >= aligned_start + count) {
+          for (uint64_t i = 0; i < count; i++) {
+            bitmap_set(aligned_start + i);
+            if (refcounts != NULL) {
+              refcounts[aligned_start + i] = 1;
+            }
+          }
+          free_frames -= count;
+          return aligned_start * FRAME_SIZE;
+        }
+      } else if (run_len == count) {
+        for (uint64_t i = 0; i < count; i++) {
+          bitmap_set(run_start + i);
+          if (refcounts != NULL) {
+            refcounts[run_start + i] = 1;
+          }
+        }
+        free_frames -= count;
+        return run_start * FRAME_SIZE;
+      }
+    } else {
+      run_len = 0;
+    }
+  }
+
+  return 0;
+}
+
+/* Allocate `count` physically contiguous frames with frame alignment. */
+uint64_t pmm_alloc_contiguous(uint64_t count) {
+  return pmm_alloc_contiguous_aligned(count, FRAME_SIZE);
 }
 
 void pmm_free_frame(uint64_t phys) {
@@ -177,8 +285,42 @@ void pmm_free_frame(uint64_t phys) {
     return;
   }
 
+  /* Decrement the reference count; only release the frame at zero. */
+  if (refcounts != NULL) {
+    if (refcounts[f] > 1) {
+      refcounts[f]--;
+      return;
+    }
+    refcounts[f] = 0;
+  }
+
   bitmap_clear(f);
   free_frames++;
+}
+
+/* Add another reference to an allocated frame. */
+bool pmm_ref_frame(uint64_t phys) {
+  if (phys % FRAME_SIZE != 0) {
+    return false;
+  }
+  uint64_t f = phys / FRAME_SIZE;
+  if (f >= frame_count || bitmap == NULL || refcounts == NULL ||
+      !bitmap_test(f) || refcounts[f] == 0 || refcounts[f] == UINT16_MAX) {
+    return false;
+  }
+  refcounts[f]++;
+  return true;
+}
+
+uint16_t pmm_frame_refcount(uint64_t phys) {
+  if (phys % FRAME_SIZE != 0) {
+    return 0;
+  }
+  uint64_t f = phys / FRAME_SIZE;
+  if (f >= frame_count || bitmap == NULL || refcounts == NULL) {
+    return 0;
+  }
+  return refcounts[f];
 }
 
 uint64_t pmm_free_count(void) { return free_frames; }
