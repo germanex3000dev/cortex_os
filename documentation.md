@@ -1140,6 +1140,12 @@ formats. `kputchar()` (declared in `console.h`) writes to both the console and
 serial, and is used by the syscall dispatcher so programs' output is visible
 in both places.
 
+The shell shows a solid block cursor at the current write position. It is
+enabled by `console_prompt()`, hidden by every write/scroll/clear/backspace so
+it never paints over output, and toggled roughly twice a second from the main
+loop using PIT ticks (`CURSOR_BLINK_TICKS = 9`). Typing restarts the blink
+phase so the cursor stays solid while keys are being pressed.
+
 ### 15.4 Shell commands
 
 `console_execute()` recognizes (case-insensitive):
@@ -1469,8 +1475,10 @@ complex build systems, and generated code.
 
 ### Presentation
 
-- One foreground/background colour pair; no text attributes or cursor.
-- Append/backspace-only command line; no history or in-line cursor movement.
+- One foreground/background colour pair; no text attributes (the cursor is a
+  solid foreground block, not a styled glyph).
+- Append/backspace-only command line; the cursor marks the end of the line, so
+  there is no history or in-line cursor movement.
 - Only the first framebuffer is used; no palette/indexed modes.
 - Pixel-wise scrolling is not optimized for high-frequency output.
 

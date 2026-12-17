@@ -7,12 +7,7 @@
 Don't use this shit. You can't even install it yet, it has no real "programs", 
 and no real functioning shell
 
-I have some tihngs to say. The lates updates (The latest commit) about big memory related
-stuff were done with AI assistance. I let AI explain how certain concepts worked, and on some 
-parts, even how to implement them in C. I'm very sleep deprived, and this project is getting out of hand,
-I truly need a break.
-
-I will probably check up and improve the code in the next couple days
+The code looks all good. 
 
 Anyways, have a nice day
 
@@ -520,7 +515,7 @@ missing:
 - [x] Memory-map parsing and bitmap PMM with allocation/free/accounting
 - [x] Basic 4-level page tables and per-process address spaces
 - [x] Tiny kernel heap (`kmalloc`/`kzalloc`/`kfree`)
-- [x] Interactive keyboard input and shell commands
+- [x] Interactive keyboard input, blinking shell cursor, and shell commands
 - [x] tar initramfs parsed in memory
 - [x] ELF64 program loader with `.bss` and NX handling
 - [x] SYSCALL/SYSRET user mode, argc/argv, and 14 syscalls

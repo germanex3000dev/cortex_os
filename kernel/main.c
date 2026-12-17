@@ -284,6 +284,60 @@ static void fb_char(char c, uint64_t px, uint64_t py, uint32_t fg,
   }
 }
 
+/* ---- Blinking text cursor ------------------------------------------------ */
+
+/* The shell's write position is con_col/con_row.  Every operation that moves
+ * it or repaints a cell hides the cursor first, so whenever the cursor is
+ * drawn it sits exactly where the next character will be printed. */
+#define CURSOR_BLINK_TICKS 9u /* ~0.5 s at the ~18.2 Hz PIT rate */
+
+static bool cursor_enabled;
+static bool cursor_drawn;
+static uint64_t cursor_last_tick;
+
+static void cursor_hide(void) {
+  if (!cursor_drawn) {
+    return;
+  }
+
+  fb_fill_rect(con_x0 + con_col * CON_CELL_W, con_y0 + con_row * CON_CELL_H,
+               CON_CELL_W, CON_CELL_H, con_bg);
+  cursor_drawn = false;
+}
+
+static void cursor_show(void) {
+  if (!cursor_enabled || cursor_drawn || con_cols == 0 || con_rows == 0) {
+    return;
+  }
+
+  /* Solid block inset one pixel so it reads as a caret on the glyph grid. */
+  fb_fill_rect(con_x0 + con_col * CON_CELL_W + CON_SCALE,
+               con_y0 + con_row * CON_CELL_H + CON_SCALE,
+               CON_CELL_W - 2 * CON_SCALE, CON_CELL_H - 2 * CON_SCALE, con_fg);
+  cursor_drawn = true;
+  cursor_last_tick = timer_ticks();
+}
+
+/* Called once per main-loop iteration; flips the cursor roughly twice a
+ * second while the shell is idle.  Typing resets the phase via cursor_show. */
+static void cursor_blink(void) {
+  if (!cursor_enabled) {
+    return;
+  }
+
+  uint64_t now = timer_ticks();
+  if (now - cursor_last_tick < CURSOR_BLINK_TICKS) {
+    return;
+  }
+
+  cursor_last_tick = now;
+  if (cursor_drawn) {
+    cursor_hide();
+  } else {
+    cursor_show();
+  }
+}
+
 static void console_scroll(void) {
   if (con_cols == 0 || con_rows == 0) {
     return;
@@ -307,6 +361,8 @@ static void console_putc(char c) {
   if (con_cols == 0 || con_rows == 0) {
     return;
   }
+
+  cursor_hide();
 
   if (c == '\n') {
     con_col = 0;
@@ -358,6 +414,8 @@ static void console_clear(void) {
     return;
   }
 
+  cursor_hide();
+
   fb_fill_rect(con_x0, con_y0, con_cols * CON_CELL_W, con_rows * CON_CELL_H,
                con_bg);
   con_col = 0;
@@ -368,6 +426,8 @@ void console_backspace(void) {
   if (con_cols == 0 || con_rows == 0) {
     return;
   }
+
+  cursor_hide();
 
   if (con_col == 0) {
     if (con_row == 0) {
@@ -430,6 +490,8 @@ static bool line_starts_with(const char *prefix) {
 }
 
 static void console_halt(void) {
+  cursor_enabled = false;
+  cursor_hide();
   console_write("SYSTEM HALTED.\n");
   for (;;) {
     __asm__ volatile("cli; hlt");
@@ -569,6 +631,8 @@ static void console_prompt(void) {
   input_len = 0;
   input_line[0] = '\0';
   console_write("> ");
+  cursor_enabled = true;
+  cursor_show();
 }
 
 static void console_input_char(char c) {
@@ -585,6 +649,7 @@ static void console_input_char(char c) {
       input_line[input_len] = '\0';
       console_backspace();
     }
+    cursor_show();
     return;
   }
 
@@ -601,6 +666,7 @@ static void console_input_char(char c) {
     input_line[input_len] = '\0';
     console_putc(c);
   }
+  cursor_show();
 }
 
 /* ---- run_program -------------------------------------------------------- */
@@ -1220,6 +1286,7 @@ void kmain(void) {
     while (serial_getchar(&c)) {
       console_input_char(c);
     }
+    cursor_blink();
     __asm__ volatile("hlt");
   }
 }
