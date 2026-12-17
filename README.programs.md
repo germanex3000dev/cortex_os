@@ -12,6 +12,7 @@ run /bin/cat /hello.txt     run a program with arguments
 run /bin/edit               edit /notes.txt (ESC saves and quits)
 run /bin/asmfetch           print system information as raw text
 run /bin/mem                exercise brk/mmap/munmap/stack growth
+run /bin/monitor            live resource monitor (H toggles HUD view)
 ```
 
 Programs can also read the initrd themselves with the `open`/`read`/`close`
@@ -59,6 +60,30 @@ copies all fields. The struct is defined in both `kernel/syscall.h` and
 
 `run /bin/asmfetch` prints a user/host line, OS, kernel, uptime, memory
 (used / total MiB) and CPU. It is about 571 bytes.
+
+## Resource monitor
+
+`programs/c/monitor.c` is a live resource monitor built entirely on the
+existing `sysinfo` (11), `getchar` (9), and `write` (2) syscalls - no kernel or
+program-loader changes are needed. Start it with `run /bin/monitor`.
+
+It refreshes every ~0.5 s (9 PIT ticks) and has two views:
+
+- **Full view** (default): uptime and tick count, used/free PMM frames with a
+  percentage, kernel heap used/free bytes, the process's mapped-page count,
+  and the kernel/CPU strings from `sysinfo`.
+- **HUD view**: the same data condensed to three short lines.
+
+Press **H** to toggle between the two views (with an immediate redraw), and any
+other key to quit back to the shell.
+
+There is no clear-screen or cursor-positioning syscall, so the program repaints
+in place: each frame is a fixed nine lines, padded to a fixed width, and a
+refresh first walks back to the top of the previous frame with `\b`/`\r` pairs
+(backspace at column 0 steps up a row, CR returns to column 0). Nothing
+scrolls, so the display stays put. Because the program owns the console for its
+whole lifetime, the HUD view is a compact in-program display rather than an
+overlay that stays visible in the shell.
 
 ## Add a new program
 

@@ -270,6 +270,7 @@ cortex_os/
 |   |   |-- prot.c           # memory protection test
 |   |   |-- protfault.c      # protection fault test
 |   |   |-- mem.c            # brk/mmap/munmap/stack-growth test
+|   |   |-- monitor.c        # live resource monitor (sysinfo/getchar)
 |   |   `-- stackguard.c     # stack guard-page fault test
 |   `-- asm/
 |       |-- edit.S           # 288-byte assembly editor (getchar/save)
@@ -1166,6 +1167,34 @@ Unknown commands print an error. Editing is append/backspace only; arrow keys
 are ignored. Paths passed to `CAT`/`RUN` are case-sensitive. Programs can also
 list and read files themselves via syscalls 3-7 (`programs/c/ls.c`,
 `programs/c/cat.c`).
+
+### 15.5 Resource monitor program
+
+`programs/c/monitor.c` is a user-space resource monitor. It uses only existing
+syscalls - `sysinfo` (11) for the metrics, `getchar` (9) for input, and `write`
+(2) for output - so the kernel and the program system are unchanged. Run it with
+`RUN /BIN/MONITOR`.
+
+The main loop polls `sys_getchar()` and re-reads `sys_sysinfo()`; a redraw
+happens on the first iteration, whenever 9 PIT ticks (~0.5 s) have elapsed, or
+immediately after **H** toggles the layout. There are two views:
+
+- `VIEW_FULL`: uptime/ticks, PMM used/total/free frames plus a percentage,
+  kernel heap used/free bytes, process pages mapped/limit, and the `kernel` and
+  `cpu` strings from `sysinfo`.
+- `VIEW_HUD`: the same figures condensed into three short lines.
+
+Any key other than `H`/`h` exits the program and returns to the shell.
+
+There are no clear-screen or cursor-positioning syscalls, so frames are
+repainted in place. `FRAME_LINES` is 9 and `LINE_WIDTH` is 24 (fits a 640x480
+console): every line is padded to the fixed width, and `move_to_frame_top()`
+writes a `\b`/`\r` pair per row before a redraw. `console_backspace()` steps up
+a row when already at column 0, and CR resets the column, so this anchors the
+cursor at the previous frame's first row without scrolling. Both views always
+emit nine lines, which keeps toggling stable. Because a user program owns the
+console while it runs, the "HUD" is a compact view inside the program, not an
+overlay over the shell.
 
 ---
 

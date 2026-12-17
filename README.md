@@ -274,6 +274,7 @@ EXAMPLES
   RUN /bin/cat /hello.txt
   RUN /bin/edit
   RUN /bin/asmfetch
+  RUN /bin/monitor
 ```
 
 Type in the console with the keyboard. `Backspace` edits the current line,
@@ -393,7 +394,7 @@ cortex_os/
 |-- programs/
 |   |-- crt0.S               # user program entry point
 |   |-- linker.ld            # user program ELF layout (0x400000)
-|   |-- c/                   # C user programs (hello, ls, cat, mem, ...)
+|   |-- c/                   # C user programs (hello, ls, cat, mem, monitor, ...)
 |   |-- asm/                 # assembly user programs (edit, asmfetch)
 |   `-- lib/sys.h            # syscall wrappers
 |-- limine/                  # vendored Limine binaries and source
@@ -607,4 +608,4 @@ The vendored Limine code and binaries retain their own upstream license; see
 
 ------------------------------------------------------------------------
 
-**CORTEX_OS** - small kernel, low-level details, no magic.
+**CORTEX_OS** - small kernel, low-level details, sadly no pineapples.
